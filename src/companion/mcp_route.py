@@ -20,7 +20,7 @@ from src.companion.state_text import describe_state, describe_wait
 from src.companion.voice import MAX_TEXT_LENGTH, PIPER_LANGUAGE_NAME, CompanionVoice, clean_text, find_voice_folder
 
 SERVER_NAME: str = "skyrim-companion"
-SERVER_VERSION: str = "0.77"
+SERVER_VERSION: str = "0.78"
 # say: the manners of speaking as the AI is told them
 MANNER_NAMES: str = ", ".join(consts.MANNERS)
 # say: the number of the sentence that was started last, the animation that was picked last (so that the next one is
@@ -347,6 +347,18 @@ COMMAND_MANUAL: list[tuple[tuple[str, ...], str]] = [
         "drop = let an item of yours fall to the ground where you stand, to get rid of weight you carry for nothing "
         "(a pot, a broom). What you wear or hold is not dropped: put it away with unequip first. What lies on the ground "
         "anyone can take, and pick_up gets it back. Drop only what the player wants gone or what is plainly ballast. "
+    )),
+    (("store",), (
+        "store = walk to the target, a container (chest, dresser, sack, barrel ...) or a dead body, and put items of yours "
+        "into it. 'detail' names them: the IDs from your inventory in STATE (inventory 'own') with commas between them, "
+        "each with how many behind it if not all of them, eg '0003ADA4 x12, 0003ADA3' (12 of the first, all of the second). "
+        f"'{consts.COUNT_ALL_TEXT}' = everything you neither wear, hold nor have marked as a favorite; your gold stays with you. "
+        f"At most {consts.HAND_OVER_HIGHEST_ITEMS} kinds of items at a time. "
+        "The walk takes a while. You go through the container and put the things in; your next STATE tells you what went in, "
+        "what did not and how many kinds of items are in it now. What you wear or hold you only put in when you name it and "
+        "have taken it off with unequip first. Afterwards you follow or wait as before. A locked container cannot take anything. "
+        "Containers in dungeons, shops and out in the wild can be emptied by the game after some days: only the player's own "
+        "chests (in the player's house) keep things for good. Store only what the player wants stored. "
     )),
     (("give", "take", "drop"), (
         "For give, take and drop 'detail' says how many: a number or 'all', nothing = 1. "
@@ -716,7 +728,7 @@ COMMAND_DESCRIPTION: str = (
     "Things: loot = take what a dead character or a container holds, pick_up = take an item that lies around "
     "(also several, or 'all' around you), open and close = a door that only swings, equip and unequip = hold, wear, "
     "drink, eat or put away an item of yours (the target is the ID of the item from STATE with 'inventory'), favorite "
-    "and unfavorite = mark what you want to fight in, drop = let items of yours fall to the ground, give and take = hand items to the player or take them (take "
+    "and unfavorite = mark what you want to fight in, drop = let items of yours fall to the ground, store = put items of yours into a container, give and take = hand items to the player or take them (take "
     "only when the player wants it), buy and sell = trade with a merchant. "
     "Horses: claim_horse = the target is your horse from now on, release_horse = give it back, mount = get on your "
     "horse, dismount = get off, ride_lock = on: you no longer mount and dismount together with the player, "
@@ -1359,6 +1371,8 @@ async def _run_command(arguments: dict[str, Any], queue: CompanionCommandQueue, 
         return {"status": consts.STATUS_FAILED, "message": "pause only waits between commands that follow each other (see 'then' and 'after_previous')."}, True
     if action in consts.TRADE_ACTIONS:
         return await _run_trade(action, target, detail, queue)
+    if action == consts.ACTION_STORE:
+        return await _run_store(target, detail, queue)
     if action == consts.ACTION_PICK_UP:
         # Several things, or everything around. A single thing goes the usual way further down
         picked_up = await _run_pick_up(target, detail, queue)
@@ -1942,6 +1956,79 @@ async def _run_trade(action: str, target: str, detail: str, queue: CompanionComm
     if not is_error:
         queue.last_merchant = merchant
     return result, is_error
+
+
+def _read_store_items(detail: str) -> tuple[str, list[tuple[str, int]]]:
+    """Reads the items of a store: IDs with commas between them, each with how many behind it ('0003ADA4 x12')
+
+    Returns:
+        What is wrong with it as text for the AI (empty = nothing) and the items as (ID, how many; COUNT_ALL = all)
+    """
+    items: list[tuple[str, int]] = []
+    for entry in [part.strip() for part in re.split(r"[,;]+", detail) if part.strip() != ""]:
+        words = entry.split()
+        form_id = parse_ref_id(words[0])
+        if form_id is None or form_id == 0:
+            return f"'{words[0]}' is not the ID of an item. Take the IDs from your inventory in STATE (inventory 'own').", []
+        count_text = "".join(words[1:]).lower().lstrip("x*×").strip()
+        if count_text == "" or count_text == consts.COUNT_ALL_TEXT:
+            count = consts.COUNT_ALL
+        elif count_text.isdecimal() and int(count_text) > 0:
+            count = int(count_text)
+        else:
+            return f"'{entry}' does not say how many: write it as 'ID x12', or only the ID for all of them.", []
+        # An item that is named twice goes in once
+        if format_ref_id(form_id) not in [item_id for item_id, _ in items]:
+            items.append((format_ref_id(form_id), count))
+    if len(items) == 0:
+        return f"store needs the items in 'detail': their IDs from your inventory, or '{consts.COUNT_ALL_TEXT}'.", []
+    if len(items) > consts.HAND_OVER_HIGHEST_ITEMS:
+        return f"At most {consts.HAND_OVER_HIGHEST_ITEMS} kinds of items at a time. You named {len(items)}.", []
+    return "", items
+
+
+async def _run_store(target: str, detail: str, queue: CompanionCommandQueue) -> tuple[dict[str, Any], bool]:
+    """store: the companion walks to a container and puts items of its own into it. Returns what the game answered
+    and whether that is an error"""
+    if target == "":
+        return {"status": consts.STATUS_FAILED, "message": "store needs a target: the ref_id of a container from 'Things' in STATE."}, True
+    container_form_id = parse_ref_id(target)
+    if container_form_id is None or container_form_id == 0:
+        return {"status": consts.STATUS_FAILED, "message": f"'{target}' is not a ref_id. Take the container from 'Things' in STATE."}, True
+    state = await queue.peek_state()
+    protocol = state.get("protocol") if isinstance(state, dict) else 0
+    if not isinstance(protocol, int) or protocol < consts.STORE_PROTOCOL:
+        return {"status": consts.STATUS_FAILED, "message": "store needs a newer game mod than the one that is running "
+                "(build and install it again with build.py --install). Nothing was stored."}, True
+    note = ""
+    if detail.lower() == consts.COUNT_ALL_TEXT:
+        # The server works out itself what may go in, from the inventory of the companion
+        state_result = await queue.get_state(inventory=consts.INVENTORY_OWN, is_for_the_ai=False)
+        own_state = state_result.get("state")
+        inventory = own_state.get(KEY_INVENTORY_OWN) if isinstance(own_state, dict) and state_result.get("inventory_wanted") else None
+        if not isinstance(inventory, dict):
+            return {"status": consts.STATUS_FAILED, "message": "The game did not send your inventory in time, so nothing was stored. Try again."}, True
+        items = [(str(item["id"]), consts.COUNT_ALL) for item in inventory["items"] if not item["equipped"] and not item["favorite"]]
+        if len(items) == 0:
+            return {"status": consts.STATUS_FAILED, "message": "You carry nothing to store: everything is worn, held or a favorite."}, True
+        if len(items) > consts.HAND_OVER_HIGHEST_ITEMS or inventory.get("total", 0) > len(inventory["items"]):
+            note = f"That was not all of it: you carry more kinds of items than fit into one go. Store '{consts.COUNT_ALL_TEXT}' once more afterwards."
+        items = items[:consts.HAND_OVER_HIGHEST_ITEMS]
+    else:
+        problem, items = _read_store_items(detail)
+        if problem != "":
+            return {"status": consts.STATUS_FAILED, "message": problem}, True
+    numbers: list[int] = []
+    for item_id, count in items:
+        high, low = split_form_id(parse_ref_id(item_id) or 0)
+        numbers.extend([high, low, count])
+    result = await queue.send_command(consts.ACTION_STORE, target=format_ref_id(container_form_id),
+                                      detail=",".join(item_id for item_id, _ in items), count=len(items),
+                                      extra={consts.KEY_COMMAND_ITEMS: numbers})
+    if note != "":
+        result = dict(result)
+        result["message"] = (str(result.get("message", "")) + " " + note).strip()
+    return result, result["status"] not in (consts.STATUS_DONE, consts.STATUS_DELIVERED)
 
 
 async def _read_hand_over(action: str, target: str, detail: str, queue: CompanionCommandQueue) -> tuple[str, list[tuple[str, int]], str]:

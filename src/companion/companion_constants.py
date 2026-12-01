@@ -323,6 +323,12 @@ class companion_constants:
     # Game mods from DROP_PROTOCOL on know it
     ACTION_DROP: str = "drop"
     DROP_PROTOCOL: int = 23
+    # store: the companion walks to a container (or a dead body) and puts items of its own into it. The items come
+    # like those of give with several items (KEY_COMMAND_ITEMS), the target is the container. Game mods from
+    # STORE_PROTOCOL on know it. 'all' in 'detail' = everything the companion neither wears, holds nor has marked
+    # as a favorite (gold is no item of the lists and stays)
+    ACTION_STORE: str = "store"
+    STORE_PROTOCOL: int = 27
     # give and take with several items in one command: a list of numbers, VALUES_PER_HAND_OVER per item: the two
     # halves of its ID and how many (COUNT_ALL = all of them). Game mods from HAND_OVER_PROTOCOL on know it.
     # The game mod moves its hand once and answers with what changed hands and what did not
@@ -489,6 +495,7 @@ class companion_constants:
         ACTION_GIVE,
         ACTION_TAKE,
         ACTION_DROP,
+        ACTION_STORE,
         ACTION_CAST_SPELL,
         ACTION_CLAIM_HORSE,
         ACTION_RELEASE_HORSE,
@@ -522,7 +529,7 @@ class companion_constants:
     # These take 'run': the companion runs instead of walking
     ACTIONS_WITH_RUN: list[str] = [ACTION_MOVE_TO, ACTION_MOVE, ACTION_ENTER, ACTION_FOLLOW, ACTION_LEAD]
     ACTIONS_REQUIRING_TARGET: list[str] = [ACTION_ATTACK, ACTION_MOVE_TO, ACTION_ENTER, ACTION_LOOT, ACTION_PICK_UP, ACTION_CLAIM_HORSE,
-                                           ACTION_LEAD, ACTION_SLEEP, ACTION_SHOOT] + ITEM_ACTIONS
+                                           ACTION_LEAD, ACTION_SLEEP, ACTION_SHOOT, ACTION_STORE] + ITEM_ACTIONS
 
     # Result status values returned to the MCP side
     STATUS_DONE: str = "done"
