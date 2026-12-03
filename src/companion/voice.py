@@ -121,7 +121,8 @@ class CompanionVoice:
 
     def __init__(self, game_folder: str = DEFAULT_GAME_FOLDER, piper_folder: str = DEFAULT_PIPER_FOLDER,
                  piper_command: list[str] | None = None, lips: LipSync | None = None, xtts: XttsVoice | None = None,
-                 volume_percent: int = FULL_VOLUME_PERCENT, talk_gestures: bool = False, piper_voice: str = "") -> None:
+                 volume_percent: int = FULL_VOLUME_PERCENT, talk_gestures: bool = False, piper_voice: str = "",
+                 also_to: list[str] | None = None) -> None:
         """
         Args:
             piper_command: The command that starts Piper. Only tests set it, to put a stand-in in Piper's place
@@ -131,6 +132,8 @@ class CompanionVoice:
             talk_gestures: Whether the companion should move its hands while it talks (the game mod plays an animation then)
             piper_voice: A voice model of one's own that Piper speaks with instead of the voice of the character: its name
                 (the file <piper folder>/models/<name>.onnx) or the file with its folder. Empty = the voice of the character
+            also_to: Further folders the sound goes into as well, each holding Sound/Voice/<plugin> (the Data folder of a
+                second installation of the game, or the folder of the game mod in its Mod Organizer)
         """
         self.__volume: float = max(volume_percent, 1) / FULL_VOLUME_PERCENT
         self.__has_talk_gestures: bool = talk_gestures
@@ -143,6 +146,7 @@ class CompanionVoice:
         # Lips that are wanted but cannot be made count as switched off. describe_lips says why
         self.__are_lips_on: bool = lips is not None and lips.find_problem() == ""
         self.__game_folder: str = game_folder
+        self.__extra_roots: list[str] = [os.path.join(folder, "Sound", "Voice", GAME_PLUGIN_NAME) for folder in (also_to or [])]
         self.__piper_folder: Path = Path(piper_folder)
         self.__own_model: Path | None = self.__find_own_model(piper_voice.strip())
         self.__piper_command: list[str] = piper_command if piper_command is not None else [str(self.__piper_folder / PIPER_PROGRAM)]
@@ -157,6 +161,13 @@ class CompanionVoice:
     @property
     def voice_root(self) -> str:
         return os.path.join(self.__game_folder, "Data", "Sound", "Voice", GAME_PLUGIN_NAME)
+
+    def describe_extra_roots(self) -> str:
+        """One line for the start of the server about the further folders the sound goes into, or an empty text if there are none"""
+        if len(self.__extra_roots) == 0:
+            return ""
+        parts = [root if os.path.isdir(root) else f"{root} (not found, skipped)" for root in self.__extra_roots]
+        return "also to " + ", ".join(parts)
 
     def describe_setup(self) -> str:
         """One line for the start of the server: whether speaking can work"""
@@ -223,13 +234,14 @@ class CompanionVoice:
         Returns:
             What was changed as one line for the start of the server, or an empty text if nothing was
         """
-        if not os.path.isdir(self.voice_root):
+        roots = [root for root in [self.voice_root] + self.__extra_roots if os.path.isdir(root)]
+        if len(roots) == 0:
             return ""
         added_count = 0
         removed_count = 0
         failed_count = 0
-        for folder_name in sorted(os.listdir(self.voice_root)):
-            folder = os.path.join(self.voice_root, folder_name)
+        folders = [os.path.join(root, folder_name) for root in roots for folder_name in sorted(os.listdir(root))]
+        for folder in folders:
             if not os.path.isdir(folder):
                 continue
             for line_file in LINE_FILES:
@@ -321,9 +333,25 @@ class CompanionVoice:
                         # The sound counts. Without the new lip file the mouth moves wrongly at worst
                         pass
                 self.__next_line = 3 - line
+                self.__copy_to_extra_roots(voice_folder, sound_file, lip_file, line)
                 return True, "", line
             return False, (f"The server could not write the sound into {target_folder}: {last_error}. If that is a missing permission, "
                            "the player has to run build.py --install of the game mod again (as administrator)."), 0
+
+    def __copy_to_extra_roots(self, voice_folder: str, sound_file: str, lip_file: str, line: int) -> None:
+        """Puts the same line into the further folders (also_to), so that the companion speaks there too. A folder that
+        is missing or cannot be written is skipped: the game the server mainly serves has its sound already"""
+        for root in self.__extra_roots:
+            target_folder = os.path.join(root, voice_folder)
+            if not os.path.isdir(target_folder):
+                continue
+            try:
+                shutil.copyfile(sound_file, os.path.join(target_folder, LINE_FILES[line - 1]))
+                if lip_file != "":
+                    shutil.copyfile(lip_file, os.path.join(target_folder, lip_file_of(LINE_FILES[line - 1])))
+            except OSError:
+                # The other game may hold on to the file while it runs; the main game has its sound already
+                pass
 
     @staticmethod
     def __called_out(text: str) -> str:

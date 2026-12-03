@@ -845,6 +845,8 @@ def _describe_companion(companion: Any, nearby: list[dict[str, Any]]) -> str:
         parts.append("weapon drawn")
     elif companion.get("weapon_kept_away"):
         parts.append("weapon kept away (sheathe)")
+    if "mood" in companion:
+        parts.append(f"mood {companion['mood']}")
     if "expression" in companion:
         parts.append(f"face {companion['expression']}")
     look_target_ref_id = companion.get("look_target_ref_id")

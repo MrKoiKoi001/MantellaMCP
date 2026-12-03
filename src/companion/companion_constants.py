@@ -230,6 +230,41 @@ class companion_constants:
     EXPRESSION_NONE_TEXTS: list[str] = ["none", "off", "clear", "stop", "normal"]
     EXPRESSION_NONE: int = -1
     EXPRESSION_FULL_STRENGTH: int = 100
+    # mood: how the companion feels, shown by its walk, its stance and its face until 'mood' with 'none'. The game mod
+    # puts the companion into a faction of its plugin with the rank of the mood (KI_MCP_Gefaehrte_MoodFaction).
+    # Open Animation Replacer then gives a character with that rank the walk and the stance of the mood, from the
+    # animation files build.py copies into the mod (only with the weapon put away). The face takes on the look of the
+    # mood like with expression. For the game: 'count' is the rank (MOOD_NONE = no mood), KEY_COMMAND_FACE the number
+    # of the look, KEY_COMMAND_LOOK its name and the lower half of an item ID how strong it is in percent.
+    # Game mods from MOOD_PROTOCOL on know it
+    ACTION_MOOD: str = "mood"
+    MOOD_PROTOCOL: int = 28
+    MOOD_NONE: int = 0
+    MOOD_NONE_TEXTS: list[str] = ["none", "normal", "off", "clear", "stop"]
+    # name -> (rank in the faction, look from EXPRESSIONS, how strong the look is in percent). The ranks have to match
+    # MOODS in KI_MCP_Companion/build.py of the Mantella-Spell repository, which picks the animations for each rank
+    MOODS: dict[str, tuple[int, str, int]] = {
+        "confident": (1, "happy", 40),
+        "playful": (2, "happy", 70),
+        "annoyed": (3, "angry", 40),
+        "exhausted": (4, "sad", 50),
+        "cold": (5, "sad", 30),
+        "pleased": (6, "happy", 90),
+    }
+    # What the AI may also write for a mood
+    MOOD_OTHER_WORDS: dict[str, str] = {"tired": "exhausted", "injured": "exhausted", "freezing": "cold", "glad": "pleased",
+                                        "joyful": "pleased", "proud": "confident", "grumpy": "annoyed", "cheeky": "playful"}
+    # What each mood changes, for the manual of the AI
+    MOOD_SHOWS: dict[str, str] = {
+        "confident": "hands on the hips while you stand",
+        "playful": "a playful stance",
+        "annoyed": "arms crossed while you stand",
+        "exhausted": "a tired, limping walk and stance",
+        "cold": "a shivering walk and stance",
+        "pleased": "a light, swinging walk",
+    }
+    # mood: the name of the look that goes with it, for the answer of the game and its state
+    KEY_COMMAND_LOOK: str = PREFIX + "look"
     # The companion speaks the text in 'detail' aloud. For the game: 'count' is the number of the line to speak (see voice.py)
     ACTION_SAY: str = "say"
     # say: the animation event of the game that moves the hands of the companion while it talks ("" = none).
@@ -486,6 +521,7 @@ class companion_constants:
         ACTION_LOOK_AT,
         ACTION_GESTURE,
         ACTION_EXPRESSION,
+        ACTION_MOOD,
         ACTION_SAY,
         ACTION_SHEATHE,
         ACTION_DRAW,
@@ -517,7 +553,7 @@ class companion_constants:
     ]
     # These run at once and leave the commands alone that wait in a chain. Every other command throws them away
     ACTIONS_KEEPING_QUEUE: list[str] = [
-        ACTION_LOOK_AT, ACTION_GESTURE, ACTION_EXPRESSION, ACTION_SAY, ACTION_FACE, ACTION_SHEATHE, ACTION_DRAW,
+        ACTION_LOOK_AT, ACTION_GESTURE, ACTION_EXPRESSION, ACTION_MOOD, ACTION_SAY, ACTION_FACE, ACTION_SHEATHE, ACTION_DRAW,
         ACTION_EQUIP, ACTION_UNEQUIP, ACTION_FAVORITE, ACTION_GIVE, ACTION_TAKE, ACTION_DROP, ACTION_CAST_SPELL, ACTION_SHOOT, ACTION_RIDE_LOCK, ACTION_CLAIM_HORSE,
         ACTION_RELEASE_HORSE,
         ACTION_CALL_HORSE, ACTION_RENAME_HORSE, ACTION_SNEAK, ACTION_AUTO_HEAL, ACTION_PASSIVE, ACTION_UNFAVORITE,

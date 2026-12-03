@@ -34,6 +34,8 @@ KEY_COMPANION_VALUES: str = "companion"
 KEY_COMPANION_PLACE: str = "companion_place"
 # Only if the companion's face has a look because of the command expression: that look as the AI named it
 KEY_COMPANION_EXPRESSION: str = "companion_expression"
+# Only if the companion has a mood because of the command mood: its name (game mods from protocol 28 on)
+KEY_COMPANION_MOOD: str = "companion_mood"
 # 1 while the companion holds back because of the command passive, 2 while it does not fight at all (passive
 # with 'full'). Left out otherwise
 KEY_COMPANION_PASSIVE: str = "companion_passive"
@@ -349,7 +351,7 @@ CONTAINER_COUNT_STEP: int = 2
 PLUGIN_VERSION_WITH_SIGHT: int = 15
 # Goes up whenever the lists of numbers in the state change their length or meaning, together with ProtocolNumber
 # in KI_MCP_Gefaehrte_Loop.psc of the game mod. A game mod that sends another number (or none: 0) does not fit this server
-GAME_PROTOCOL: int = 27
+GAME_PROTOCOL: int = 28
 CORPSE_VALUE_COUNT: int = 3
 CORPSE_VALUE_COUNT_WITHOUT_KIND: int = 1
 # Older game mods send fewer numbers: only the weather and the time before there were quests,
@@ -684,7 +686,7 @@ def _read_companion(raw: dict[str, Any]) -> dict[str, Any] | None:
     if hands is not None and len(hands) == HAND_VALUE_COUNT:
         companion["hands"] = {"equipped_right": hands[0], "equipped_left": hands[1], "shown_right": hands[2], "shown_left": hands[3],
                               "drawn": hands[4] != 0}
-    for key, name in ((KEY_COMPANION_PLACE, "place"), (KEY_COMPANION_EXPRESSION, "expression")):
+    for key, name in ((KEY_COMPANION_PLACE, "place"), (KEY_COMPANION_EXPRESSION, "expression"), (KEY_COMPANION_MOOD, "mood")):
         text = raw.get(key)
         if isinstance(text, str) and text.strip() != "":
             companion[name] = text.strip()

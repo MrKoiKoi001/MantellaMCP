@@ -84,7 +84,8 @@ def main():
     xtts = XttsVoice(settings.xtts_url, settings.xtts_voice, settings.xtts_language, settings.xtts_speed) if settings.voice == VOICE_XTTS else None
     xtts_start = xtts.start_server(settings.xtts_start) if xtts is not None and settings.xtts_start != "" else ""
     voice = CompanionVoice(game_folder, args.piper_folder or settings.piper_folder, lips=lips, xtts=xtts,
-                           volume_percent=settings.voice_volume, talk_gestures=settings.talk_gestures, piper_voice=settings.piper_voice)
+                           volume_percent=settings.voice_volume, talk_gestures=settings.talk_gestures, piper_voice=settings.piper_voice,
+                           also_to=settings.voice_also_to)
     lip_files_change = voice.prepare_lip_files()
     app = create_app(token, args.hold_seconds, voice, settings.mute_game_lines, game_folder, memory_folder=MEMORY_FOLDER)
     log_file = start_log_file()
@@ -101,6 +102,8 @@ def main():
     if xtts_start != "":
         print(f"  XTTS server: {xtts_start}")
     print(f"  Voice of the companion (command say): {voice.describe_setup()}")
+    if voice.describe_extra_roots() != "":
+        print(f"  Voice of the companion, {voice.describe_extra_roots()}")
     print(f"  Game: {'Skyrim VR' if settings.vr else 'Skyrim Special Edition'} in {game_folder}")
     print(f"  Volume of the voice: {settings.voice_volume} %, hands move while talking: {'on' if settings.talk_gestures else 'off'}")
     print(f"  The game's own sentences of the companion: {'cut off' if settings.mute_game_lines else 'left as they are'}")

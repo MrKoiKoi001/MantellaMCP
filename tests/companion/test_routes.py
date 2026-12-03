@@ -3747,7 +3747,7 @@ def test_help_hands_out_the_manual_and_the_descriptions_stay_short():
         tools = rpc(client, "tools/list").json()["result"]["tools"]
         assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT"]
         # An AI is handed all of this with every request, so it must not grow back to what it was (about 37,000 characters)
-        assert sum(len(json.dumps(tool)) for tool in tools) < 16000
+        assert sum(len(json.dumps(tool)) for tool in tools) < 16500
         # Without a topic: the list of topics. It needs no game
         listed = ask({})
         assert not listed.get("isError") and "Topics about COMMAND: follow, wait, attack" in listed["content"][0]["text"]
@@ -4491,3 +4491,69 @@ def test_the_state_tells_the_game_day():
     from src.companion import game_state
     assert game_state.read_game_state({game_state.KEY_WORLD_VALUES: [0, 600, 2, 0, 26, 0, 0, 312]})["game_day"] == 312
     assert "game_day" not in game_state.read_game_state({game_state.KEY_WORLD_VALUES: [0, 600, 2, 0, 26, 0, 0]})
+
+
+def test_mood_shows_how_the_companion_feels_by_its_walk_stance_and_face():
+    from src.companion import game_state
+    from src.companion.fake_game import MOOD_ANSWER, MOOD_NONE_ANSWER, build_state, mood_after, run_command
+    from src.companion.mcp_route import describe_help
+    from src.companion.state_text import describe_state
+
+    assert consts.ACTION_MOOD in consts.PLAYER_ACTIONS and consts.ACTION_MOOD in consts.ACTIONS_KEEPING_QUEUE
+    assert consts.ACTION_MOOD not in consts.ACTIONS_REQUIRING_TARGET and consts.MOOD_PROTOCOL <= game_state.GAME_PROTOCOL
+    # Every mood has a rank of its own above MOOD_NONE, a look the game knows and a line in the manual
+    ranks = [rank for rank, _, _ in consts.MOODS.values()]
+    assert len(set(ranks)) == len(ranks) and min(ranks) > consts.MOOD_NONE
+    assert all(look in consts.EXPRESSIONS and 1 <= strength <= consts.EXPRESSION_FULL_STRENGTH for _, look, strength in consts.MOODS.values())
+    assert set(consts.MOOD_SHOWS) == set(consts.MOODS) and set(consts.MOOD_OTHER_WORDS.values()) <= set(consts.MOODS)
+    assert not set(consts.MOOD_OTHER_WORDS) & (set(consts.MOODS) | set(consts.MOOD_NONE_TEXTS))
+    # The state tells the mood
+    shown = game_state.read_game_state(build_state(mood="pleased", expression="happy"))
+    assert shown["companion"]["mood"] == "pleased"
+    assert "mood pleased, face happy" in describe_state({"connected": True, "fresh": True, "state": shown})
+    assert "mood" not in game_state.read_game_state(build_state())["companion"]
+    # The fake game answers like the game mod
+    assert run_command(consts.ACTION_MOOD, "", "", "", "cold")[1] == MOOD_ANSWER.format(mood="cold")
+    assert run_command(consts.ACTION_MOOD, "", "", "", "none")[1] == MOOD_NONE_ANSWER
+    assert mood_after(consts.ACTION_MOOD, "cold", "") == "cold" and mood_after(consts.ACTION_FOLLOW, "", "cold") == "cold"
+    assert mood_after(consts.ACTION_MOOD, "none", "cold") == ""
+    manual = describe_help("mood")[0]
+    assert manual.startswith("mood = how your character feels") and "pleased: a light, swinging walk" in manual
+
+    with TestClient(create_app(TOKEN, hold_seconds=0.1)) as client:
+        def command(arguments: dict) -> dict:
+            return tool_payload(rpc(client, "tools/call", {"name": "COMMAND", "arguments": arguments}))
+
+        assert "needs the mood" in command({"action": "mood"})["message"]
+        unknown = command({"action": "mood", "detail": "smug"})
+        assert unknown["status"] == consts.STATUS_FAILED and "pleased" in unknown["message"]
+        # What is fine is refused only because no game is there
+        for arguments in ({"action": "mood", "detail": "Tired"}, {"action": "mood", "detail": "none"}):
+            assert command(arguments)["status"] == consts.STATUS_GAME_NOT_CONNECTED
+        # A game mod from before this does not know the command
+        older = build_state()
+        older[game_state.KEY_WORLD_VALUES][game_state.WORLD_PLACE_OF_PROTOCOL] = consts.MOOD_PROTOCOL - 1
+        client.post(consts.ROUTE_GAME, json={consts.KEY_STATE: older})
+        refused = command({"action": "mood", "detail": "cold"})
+        assert refused["status"] == consts.STATUS_FAILED and "newer game mod" in refused["message"]
+
+    # The game gets the rank in the faction of moods, the look with its number and name and how strong it is
+    with TestClient(create_app(TOKEN, hold_seconds=5)) as client:
+        received_commands: list[dict] = []
+
+        def game():
+            reply = client.post(consts.ROUTE_GAME, json={consts.KEY_STATE: build_state()}).json()
+            received_commands.extend(reply[consts.KEY_COMMANDS])
+            results = [{consts.KEY_COMMAND_ID: received_commands[0][consts.KEY_COMMAND_ID], consts.KEY_RESULT_OK: True,
+                        consts.KEY_RESULT_MESSAGE: MOOD_ANSWER.format(mood="exhausted")}]
+            client.post(consts.ROUTE_GAME, json={consts.KEY_RESULTS: results})
+
+        threading.Thread(target=game, daemon=True).start()
+        time.sleep(0.3)
+        answer = tool_payload(rpc(client, "tools/call", {"name": "COMMAND", "arguments": {"action": "mood", "detail": "Injured", "target": "000F6845"}}))
+        assert answer == {"status": consts.STATUS_DONE, "message": MOOD_ANSWER.format(mood="exhausted")}
+        sent = received_commands[0]
+        rank, look, strength = consts.MOODS["exhausted"]
+        assert (sent[consts.KEY_COMMAND_ACTION], sent[consts.KEY_COMMAND_DETAIL], sent[consts.KEY_COMMAND_TARGET]) == ("mood", "exhausted", "")
+        assert (sent[consts.KEY_COMMAND_COUNT], sent[consts.KEY_COMMAND_ITEM_HIGH], sent[consts.KEY_COMMAND_ITEM_LOW]) == (rank, 0, strength)
+        assert (sent[consts.KEY_COMMAND_FACE], sent[consts.KEY_COMMAND_LOOK]) == (consts.EXPRESSIONS[look], look)

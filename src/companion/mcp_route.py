@@ -20,7 +20,7 @@ from src.companion.state_text import describe_state, describe_wait
 from src.companion.voice import MAX_TEXT_LENGTH, PIPER_LANGUAGE_NAME, CompanionVoice, clean_text, find_voice_folder
 
 SERVER_NAME: str = "skyrim-companion"
-SERVER_VERSION: str = "0.79"
+SERVER_VERSION: str = "0.81"
 # say: the manners of speaking as the AI is told them
 MANNER_NAMES: str = ", ".join(consts.MANNERS)
 # say: the number of the sentence that was started last, the animation that was picked last (so that the next one is
@@ -87,6 +87,9 @@ MAX_FIND_LENGTH: int = 60
 COMPASS_NAMES: str = ", ".join(consts.COMPASS_NAMES)
 RELATIVE_NAMES: str = ", ".join(consts.RELATIVE_NAMES)
 EXPRESSION_NAMES: str = ", ".join(consts.EXPRESSIONS)
+MOOD_NAMES: str = ", ".join(consts.MOODS)
+# What each mood changes, for the manual
+MOOD_SHOWN: str = "; ".join(f"{name}: {shows}" for name, shows in consts.MOOD_SHOWS.items())
 ROOM_DIRECTION_NAMES: str = ", ".join(consts.ROOM_DIRECTIONS)
 # What the AI may also write for 'around' if it means its own character
 AROUND_COMPANION_WORDS: list[str] = [consts.AROUND_COMPANION, "me", "companion", "self"]
@@ -274,6 +277,14 @@ COMMAND_MANUAL: list[tuple[tuple[str, ...], str]] = [
     (("expression",), (
         "expression = put a look on your face, named in 'detail': " + EXPRESSION_NAMES + ". A number behind it "
         "(1 to 100) makes it weaker, eg 'happy 50'. It stays until 'detail' is 'none'. "
+    )),
+    (("mood",), (
+        "mood = how your character feels, named in 'detail': " + MOOD_NAMES + ". Your body and face show it until "
+        "'detail' is 'none': " + MOOD_SHOWN + ". Each one also puts its look on your face (a look you set with "
+        "expression afterwards takes its place). Walk and stance only change while your weapon is put away, not while "
+        "you sneak or sit in the saddle. Pick it yourself from how your character feels and change it when that "
+        "changes: pleased after a good hunt, cold in snow, exhausted when hurt or after a long march, annoyed when "
+        "the player dawdles, playful when you joke, confident before a fight. STATE shows the mood you are in. "
     )),
     (("say",), (
         "say = speak the text in 'detail' aloud in the game, with the voice of your character, so that the player hears "
@@ -724,7 +735,7 @@ COMMAND_DESCRIPTION: str = (
     "One or two sentences at a time. 'quiet': true whenever you or the player sneak or enemies are near and have "
     "not noticed you, 'loud': true to call out, target = whom you speak to (nothing = the player), manner = how you "
     "speak. look_at = keep your eyes on the target, gesture = play the gesture in 'detail', expression = put a look "
-    "on your face. "
+    "on your face, mood = how you feel (walk, stance, face). "
     "Things: loot = take what a dead character or a container holds, pick_up = take an item that lies around "
     "(also several, or 'all' around you), open and close = a door that only swings, equip and unequip = hold, wear, "
     "drink, eat or put away an item of yours (the target is the ID of the item from STATE with 'inventory'), favorite "
@@ -824,7 +835,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "action": {"type": "string", "enum": consts.PLAYER_ACTIONS},
                 "target": {"type": "string", "description": "ref_id of the target from STATE: a character (attack, move_to, follow, loot, look_at, face), a container (loot, move_to), a seat (sit, move_to), an item that lies around (pick_up), a horse (claim_horse, release_horse, mount, call_horse, rename_horse), a door (enter, move_to, look_at), a place or a quest target (move_to, look_at, face). For say: whom you speak to (a character; nothing = the player). Or the ID of an item from an inventory (equip, unequip, give, take); for give and take also several IDs with commas between them, for pick_up several ref_ids. Required for these actions, except sit and look_at, and pick_up with 'all'."},
-                "detail": {"type": "string", "description": "Extra information for the action: how many for give and take, the ID of the item for loot (nothing or 'all' = everything), 'all' with the meters and maybe a kind for pick_up, the name of the gesture or 'stop' for gesture, the look or 'none' for expression, the direction (back, left, right) for make_room, the direction and the meters for move, how far to stop in front of the target for move_to, the point of the compass for face, the text to speak for say, the spell name for cast_spell, 'on' or 'off' for ride_lock, the new name for rename_horse, auto, on or off for sneak, the seconds for pause."},
+                "detail": {"type": "string", "description": "Extra information for the action: how many for give and take, the ID of the item for loot (nothing or 'all' = everything), 'all' with the meters and maybe a kind for pick_up, the name of the gesture or 'stop' for gesture, the look or 'none' for expression and for mood, the direction (back, left, right) for make_room, the direction and the meters for move, how far to stop in front of the target for move_to, the point of the compass for face, the text to speak for say, the spell name for cast_spell, 'on' or 'off' for ride_lock, the new name for rename_horse, auto, on or off for sneak, the seconds for pause."},
                 "loud": {"type": "boolean", "description": "Only for say: true = call it out with a raised voice instead of speaking normally."},
                 "quiet": {"type": "boolean", "description": "Only for say: true = say it in a low voice instead of speaking normally, eg while you sneak. Not together with 'loud'."},
                 "run": {"type": "boolean", "description": "Only for move_to, move, enter and follow: true = run instead of walk."},
@@ -1525,6 +1536,33 @@ async def _run_command(arguments: dict[str, Any], queue: CompanionCommandQueue, 
             item = format_ref_id(strength)
         else:
             return {"status": consts.STATUS_FAILED, "message": f"There is no look '{detail}'. The looks: {EXPRESSION_NAMES}"}, True
+    if action == consts.ACTION_MOOD:
+        # The game gets the rank of the mood in the faction of moods and the look that goes with it. The names only go
+        # along for its answer and its state
+        target = ""
+        words = detail.lower().split()
+        word = consts.MOOD_OTHER_WORDS.get(words[0], words[0]) if len(words) > 0 else ""
+        if word == "":
+            return {"status": consts.STATUS_FAILED, "message": f"mood needs the mood in 'detail' ('{consts.MOOD_NONE_TEXTS[0]}' ends it). The moods: {MOOD_NAMES}"}, True
+        if word not in consts.MOOD_NONE_TEXTS and word not in consts.MOODS:
+            return {"status": consts.STATUS_FAILED, "message": f"There is no mood '{word}'. The moods: {MOOD_NAMES}"}, True
+        # A game mod from before this does not know the command
+        state = await queue.peek_state()
+        if isinstance(state, dict):
+            protocol = state.get("protocol")
+            if not isinstance(protocol, int) or protocol < consts.MOOD_PROTOCOL:
+                return {"status": consts.STATUS_FAILED, "message": "mood needs a newer game mod than the one that is running "
+                        "(build and install it again with build.py). Your mood stays as it was."}, True
+        if word in consts.MOOD_NONE_TEXTS:
+            detail = consts.MOOD_NONE_TEXTS[0]
+            count = consts.MOOD_NONE
+            extra = {consts.KEY_COMMAND_FACE: consts.FACE_NONE, consts.KEY_COMMAND_LOOK: ""}
+        else:
+            rank, look, strength = consts.MOODS[word]
+            detail = word
+            count = rank
+            item = format_ref_id(strength)
+            extra = {consts.KEY_COMMAND_FACE: consts.EXPRESSIONS[look], consts.KEY_COMMAND_LOOK: look}
     if action == consts.ACTION_FACE:
         # With a target the game works out the direction. Without one it gets the point of the compass in degrees
         count = consts.FACE_NO_DIRECTION
