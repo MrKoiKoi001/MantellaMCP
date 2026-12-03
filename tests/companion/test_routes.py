@@ -4173,6 +4173,76 @@ def test_wake_ends_the_open_wait_at_once_for_the_words_of_the_player():
         assert not answer.get("isError") and answer["content"][0]["text"].startswith("No WAIT_FOR_EVENT was open")
 
 
+def test_the_microphone_wakes_the_ai_after_a_sentence_of_the_player(tmp_path):
+    import struct
+    from src.companion.command_queue import CompanionCommandQueue
+    from src.companion.mic_wake import BLOCK_BYTES, MicWake, SpeechEndDetector, block_level
+    from src.companion.settings import load_settings
+
+    def block(amplitude: int) -> bytes:
+        return struct.pack("<" + "h" * (BLOCK_BYTES // 2), *([amplitude, -amplitude] * (BLOCK_BYTES // 4)))
+
+    assert block_level(block(0)) == 0.0 and abs(block_level(block(3277)) - 0.1) < 0.001
+    # A click is no sentence, a sentence with short pauses is one, and it ends after a second of quiet
+    detector = SpeechEndDetector(level=0.03, start_seconds=0.3, end_seconds=1.0, block_seconds=0.05)
+    assert all(detector.feed(level) is None for level in [0.2, 0.2] + [0.0] * 20)
+    levels = [0.2] * 10 + [0.0] * 6 + [0.3] * 10 + [0.0] * 19
+    assert all(detector.feed(level) is None for level in levels)
+    ended = detector.feed(0.0)
+    assert ended is not None and abs(ended[0] - 1.55) < 0.06 and ended[1] == 0.3
+    assert all(detector.feed(0.0) is None for _ in range(40))
+
+    # The thread reads the microphone and reports each sentence
+    class FakeMicrophone:
+        def __init__(self):
+            self.blocks = [block(0)] * 5 + [block(6000)] * 10 + [block(0)] * 25
+
+        def open(self) -> str:
+            return ""
+
+        def read_block(self, _timeout: float):
+            time.sleep(0.001)
+            return self.blocks.pop(0) if len(self.blocks) > 0 else block(0)
+
+        def close(self) -> None:
+            pass
+
+    sentences: list = []
+    mic = MicWake(lambda seconds, loudest: sentences.append((seconds, loudest)), level=0.03, make_microphone=FakeMicrophone)
+    assert mic.start().startswith("on")
+    deadline = time.monotonic() + 3.0
+    while len(sentences) == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    mic.stop()
+    assert len(sentences) == 1 and sentences[0][1] > 0.15
+
+    # After the player has spoken the calls wait only briefly for a while, so that his words get through
+    async def scenario():
+        queue = CompanionCommandQueue(hold_seconds=0.05)
+        queue.PLAYER_SHORT_WAIT_SECONDS = 0.2
+        queue.PLAYER_WORDS_SECONDS = 0.6
+        assert await queue.wake_for_player() is False
+        started = time.monotonic()
+        assert (await asyncio.wait_for(queue.wait_for_event(30.0), 1.0))["woken"] is False
+        assert time.monotonic() - started < 0.5
+        await asyncio.sleep(0.5)
+        long_wait = asyncio.ensure_future(queue.wait_for_event(30.0))
+        await asyncio.sleep(0.4)
+        assert not long_wait.done()
+        long_wait.cancel()
+
+    asyncio.run(scenario())
+
+    # The settings: off unless switched on, the level within its bounds
+    settings_file = tmp_path / "companion.ini"
+    settings_file.write_text("[companion]\nmic_wake = on\nmic_wake_level = 0,9\n", encoding="utf-8")
+    settings, _ = load_settings(str(settings_file))
+    assert settings.mic_wake is True and settings.mic_wake_level == 0.5
+    settings_file.write_text("[companion]\n", encoding="utf-8")
+    settings, _ = load_settings(str(settings_file))
+    assert settings.mic_wake is False and settings.mic_wake_level == 0.03
+
+
 def test_a_queue_that_went_through_does_not_wake_by_itself():
     from src.companion.command_queue import CompanionCommandQueue
 
