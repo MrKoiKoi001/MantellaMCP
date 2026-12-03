@@ -197,7 +197,7 @@ def test_state_text_describes_the_companion():
     fighting = text_for(read_game_state(build_state(False, "FF000A01")))
     # The player faces north-east and Lydia stands behind him facing south, so she sees everything the other way round
     assert fighting == [
-        "Whiterun, Plains District (outdoors), 14:35, snow",
+        "Whiterun, Plains District (outdoors), 14:35, snow, plugin 5",
         "Player Dragonborn: health 85%, fighting, faces north-east, position 23500,-7900,-3300",
         "You, Lydia: health 100%, 3 m behind-left, faces south, player left of you, following, fighting Bandit FF000A01",
         "Gear: you hold Steel Sword and Iron Shield, your gold 30, the player's gold 250",
@@ -1759,6 +1759,15 @@ def test_xtts_speaks_instead_of_piper_and_piper_steps_in(tmp_path):
         assert rate_of(2) == piper_rate
         assert voice.speak("Wieder da.", "FemaleEvenToned") == (True, "", 1)
         assert rate_of(1) == xtts_rate
+        # A mood with a voice of its own speaks with it, any other mood and no mood with the usual voice
+        moody = CompanionVoice(str(game_folder), str(tmp_path / "piper"), piper_command=[sys.executable, str(piper)],
+                               xtts=XttsVoice(url, "aela", "de", mood_voices={"Pleased": "aela_froh", "cold": " "}))
+        asked.clear()
+        for mood in ("pleased", "cold", "", "annoyed"):
+            assert moody.speak("Hallo.", "FemaleEvenToned", mood=mood)[0] is True
+        assert [wanted["voice"] for wanted in asked] == ["aela_froh", "aela", "aela", "aela"]
+        assert "in a mood pleased 'aela_froh'" in XttsVoice(url, "aela", mood_voices={"pleased": "aela_froh", "cold": "aela"}).describe_setup()
+        assert "in a mood" not in XttsVoice(url, "aela", mood_voices={"cold": "aela"}).describe_setup()
 
         # The AI is told to write in the language of the voice, and in English when Piper speaks
         with TestClient(create_app(TOKEN, hold_seconds=0.1, voice=voice)) as client:
@@ -1792,6 +1801,10 @@ def test_xtts_speaks_instead_of_piper_and_piper_steps_in(tmp_path):
     assert (settings.voice, settings.xtts_url, settings.xtts_voice, settings.xtts_language) == (VOICE_XTTS, DEFAULT_XTTS_URL, "lydia", "en")
     file.write_text("[companion]\nvoice = xtss\n", encoding="utf-8")
     assert load_settings(str(file))[0].voice == VOICE_PIPER
+    # A voice of its own for a mood
+    assert settings.xtts_mood_voices == {}
+    file.write_text("[companion]\nvoice = xtts\nxtts_mood_voices = pleased: aela_froh, Annoyed = aela_genervt, broken, cold:\n", encoding="utf-8")
+    assert load_settings(str(file))[0].xtts_mood_voices == {"pleased": "aela_froh", "annoyed": "aela_genervt"}
 
 
 def test_the_xtts_server_is_started_when_asked_for(tmp_path):
@@ -3747,7 +3760,7 @@ def test_help_hands_out_the_manual_and_the_descriptions_stay_short():
         tools = rpc(client, "tools/list").json()["result"]["tools"]
         assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT"]
         # An AI is handed all of this with every request, so it must not grow back to what it was (about 37,000 characters)
-        assert sum(len(json.dumps(tool)) for tool in tools) < 16000
+        assert sum(len(json.dumps(tool)) for tool in tools) < 16500
         # Without a topic: the list of topics. It needs no game
         listed = ask({})
         assert not listed.get("isError") and "Topics about COMMAND: follow, wait, attack" in listed["content"][0]["text"]
@@ -4374,3 +4387,171 @@ def test_unfavorite_is_favorite_with_off():
         assert (sent[consts.KEY_COMMAND_ACTION], sent[consts.KEY_COMMAND_COUNT], sent[consts.KEY_COMMAND_TARGET]) == (consts.ACTION_FAVORITE, 0, "00013985")
         tools = rpc(client, "tools/list").json()["result"]["tools"]
         assert "unfavorite" in tools[0]["inputSchema"]["properties"]["action"]["enum"]
+
+
+def test_memory_comes_once_with_the_first_answer_of_a_session(tmp_path):
+    folder = str(tmp_path / "memory")
+    client = TestClient(create_app(TOKEN, hold_seconds=0.1, memory_folder=folder))
+    tools = rpc(client, "tools/list").json()["result"]["tools"]
+    assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT", "MEMORY"]
+    rpc(client, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+    first = tool_text(rpc(client, "tools/call", {"name": "HELP", "arguments": {"topic": "say"}}))
+    assert first.startswith("YOUR MEMORY")
+    # The personality and the important topics come whole, the normal ones only with their line in the list
+    assert "Aela die Jägerin" in first and "Hochwodka" in first and "Poldi" in first and "Der Held heißt Koi" in first
+    assert "- ausruestung [normal]" in first and "Alter Nordkriegshammer" not in first
+    second = tool_text(rpc(client, "tools/call", {"name": "HELP", "arguments": {"topic": "say"}}))
+    assert "YOUR MEMORY" not in second
+    # A server without a memory offers no tool MEMORY
+    plain = TestClient(create_app(TOKEN, hold_seconds=0.1))
+    assert "MEMORY" not in [tool["name"] for tool in rpc(plain, "tools/list").json()["result"]["tools"]]
+
+
+def test_memory_keeps_reads_and_forgets_topics(tmp_path):
+    import os
+    folder = str(tmp_path / "memory")
+    client = TestClient(create_app(TOKEN, hold_seconds=0.1, memory_folder=folder))
+
+    def memory(arguments: dict):
+        return rpc(client, "tools/call", {"name": "MEMORY", "arguments": arguments}).json()["result"]
+
+    kept = memory({"action": "write", "topic": "Jarl Balgruuf", "text": "Der Jarl von Weißlauf. Mag keine Drachen.",
+                   "summary": "Jarl von Weißlauf", "importance": "important"})
+    assert not kept.get("isError") and "jarl-balgruuf" in kept["content"][0]["text"]
+    assert "- jarl-balgruuf [important] Jarl Balgruuf: Jarl von Weißlauf" in memory({"action": "index"})["content"][0]["text"]
+    assert "Mag keine Drachen" in memory({"action": "read", "topic": "jarl-balgruuf"})["content"][0]["text"]
+    with open(os.path.join(folder, "index.md"), encoding="utf-8") as file:
+        assert "jarl-balgruuf" in file.read()
+    too_long = memory({"action": "write", "topic": "lang", "text": "x" * 2501})
+    assert too_long["isError"] is True
+    assert memory({"action": "forget", "topic": "jarl-balgruuf"}).get("isError") is not True
+    assert memory({"action": "read", "topic": "jarl-balgruuf"})["isError"] is True
+    assert os.path.isfile(os.path.join(folder, "vergessen", "jarl-balgruuf.md"))
+
+
+def test_memory_forgets_what_was_not_used_for_long_in_the_game(tmp_path):
+    import os
+    from src.companion.memory import CompanionMemory
+
+    folder = str(tmp_path / "memory")
+    memory = CompanionMemory(folder)
+    memory.write("alter kram", "Etwas Altes.", "", "unimportant", 100)
+    memory.write("normales", "Etwas Normales.", "", "normal", 100)
+    memory.write("wichtiges", "Etwas Wichtiges.", "", "important", 100)
+    # An older save (game day before the one of the last use) forgets nothing
+    memory.note_session_start()
+    memory.take_start_text(50)
+    assert os.path.isfile(os.path.join(folder, "alter-kram.md"))
+    memory.note_session_start()
+    start = memory.take_start_text(110)
+    assert not os.path.isfile(os.path.join(folder, "alter-kram.md"))
+    assert os.path.isfile(os.path.join(folder, "vergessen", "alter-kram.md"))
+    assert os.path.isfile(os.path.join(folder, "normales.md"))
+    assert "alter-kram" not in start
+    assert os.path.isfile(os.path.join(folder, "wichtiges.md"))
+    # Personality and essential topics are never forgotten, important ones after 60 game days
+    memory.note_session_start()
+    memory.take_start_text(100000)
+    assert os.path.isfile(os.path.join(folder, "aela.md")) and os.path.isfile(os.path.join(folder, "pferde.md"))
+    assert os.path.isfile(os.path.join(folder, "koi.md"))
+    assert not os.path.isfile(os.path.join(folder, "normales.md")) and not os.path.isfile(os.path.join(folder, "wichtiges.md"))
+    # A topic without a game day (the starting ones) cannot be told old, so it stays until it is used once
+    assert os.path.isfile(os.path.join(folder, "running-gags.md"))
+
+
+def test_memory_keeps_what_happened_last_over_a_new_start(tmp_path):
+    from src.companion.memory import CompanionMemory
+
+    folder = str(tmp_path / "memory")
+    memory = CompanionMemory(folder)
+    for number in range(35):
+        memory.note_recent("event", f"Ereignis {number}", "19:00")
+    memory.note_recent("said", "Hochwodka für alle!")
+    again = CompanionMemory(folder)
+    again.note_session_start()
+    start = again.take_start_text(None)
+    assert "Recently" in start and "You said: Hochwodka für alle!" in start
+    assert "Ereignis 34" in start and "Ereignis 5 " not in start and "Ereignis 5\n" not in start
+    assert again.take_start_text(None) == ""
+
+
+def test_the_state_tells_the_game_day():
+    from src.companion import game_state
+    assert game_state.read_game_state({game_state.KEY_WORLD_VALUES: [0, 600, 2, 0, 26, 0, 0, 312]})["game_day"] == 312
+    assert "game_day" not in game_state.read_game_state({game_state.KEY_WORLD_VALUES: [0, 600, 2, 0, 26, 0, 0]})
+
+
+def test_mood_shows_how_the_companion_feels_by_its_walk_stance_and_face():
+    from src.companion import game_state
+    from src.companion.fake_game import MOOD_ANSWER, MOOD_NONE_ANSWER, build_state, mood_after, run_command
+    from src.companion.mcp_route import describe_help
+    from src.companion.state_text import describe_state
+
+    assert consts.ACTION_MOOD in consts.PLAYER_ACTIONS and consts.ACTION_MOOD in consts.ACTIONS_KEEPING_QUEUE
+    assert consts.ACTION_MOOD not in consts.ACTIONS_REQUIRING_TARGET and consts.MOOD_PROTOCOL <= game_state.GAME_PROTOCOL
+    # Every mood has a rank of its own above MOOD_NONE, a look the game knows and a line in the manual
+    ranks = [rank for rank, _, _ in consts.MOODS.values()]
+    assert len(set(ranks)) == len(ranks) and min(ranks) > consts.MOOD_NONE
+    assert all(look in consts.EXPRESSIONS and 1 <= strength <= consts.EXPRESSION_FULL_STRENGTH for _, look, strength in consts.MOODS.values())
+    assert set(consts.MOOD_SHOWS) == set(consts.MOODS) and set(consts.MOOD_OTHER_WORDS.values()) <= set(consts.MOODS)
+    assert not set(consts.MOOD_OTHER_WORDS) & (set(consts.MOODS) | set(consts.MOOD_NONE_TEXTS))
+    # The state tells the mood
+    shown = game_state.read_game_state(build_state(mood="pleased", expression="happy"))
+    assert shown["companion"]["mood"] == "pleased"
+    assert "mood pleased, face happy" in describe_state({"connected": True, "fresh": True, "state": shown})
+    assert "mood" not in game_state.read_game_state(build_state())["companion"]
+    # The fake game answers like the game mod
+    assert run_command(consts.ACTION_MOOD, "", "", "", "cold")[1] == MOOD_ANSWER.format(mood="cold")
+    assert run_command(consts.ACTION_MOOD, "", "", "", "none")[1] == MOOD_NONE_ANSWER
+    assert mood_after(consts.ACTION_MOOD, "cold", "") == "cold" and mood_after(consts.ACTION_FOLLOW, "", "cold") == "cold"
+    assert mood_after(consts.ACTION_MOOD, "none", "cold") == ""
+    manual = describe_help("mood")[0]
+    assert manual.startswith("mood = how your character feels") and "pleased: a light, swinging walk" in manual
+
+    with TestClient(create_app(TOKEN, hold_seconds=0.1)) as client:
+        def command(arguments: dict) -> dict:
+            return tool_payload(rpc(client, "tools/call", {"name": "COMMAND", "arguments": arguments}))
+
+        assert "needs the mood" in command({"action": "mood"})["message"]
+        unknown = command({"action": "mood", "detail": "smug"})
+        assert unknown["status"] == consts.STATUS_FAILED and "pleased" in unknown["message"]
+        # What is fine is refused only because no game is there
+        for arguments in ({"action": "mood", "detail": "Tired"}, {"action": "mood", "detail": "none"}):
+            assert command(arguments)["status"] == consts.STATUS_GAME_NOT_CONNECTED
+        # A game mod from before this does not know the command
+        older = build_state()
+        older[game_state.KEY_WORLD_VALUES][game_state.WORLD_PLACE_OF_PROTOCOL] = consts.MOOD_PROTOCOL - 1
+        client.post(consts.ROUTE_GAME, json={consts.KEY_STATE: older})
+        refused = command({"action": "mood", "detail": "cold"})
+        assert refused["status"] == consts.STATUS_FAILED and "newer game mod" in refused["message"]
+
+    # The game gets the rank in the faction of moods, the look with its number and name and how strong it is
+    with TestClient(create_app(TOKEN, hold_seconds=5)) as client:
+        received_commands: list[dict] = []
+
+        def game():
+            reply = client.post(consts.ROUTE_GAME, json={consts.KEY_STATE: build_state()}).json()
+            received_commands.extend(reply[consts.KEY_COMMANDS])
+            results = [{consts.KEY_COMMAND_ID: received_commands[0][consts.KEY_COMMAND_ID], consts.KEY_RESULT_OK: True,
+                        consts.KEY_RESULT_MESSAGE: MOOD_ANSWER.format(mood="exhausted")}]
+            client.post(consts.ROUTE_GAME, json={consts.KEY_RESULTS: results})
+
+        threading.Thread(target=game, daemon=True).start()
+        time.sleep(0.3)
+        answer = tool_payload(rpc(client, "tools/call", {"name": "COMMAND", "arguments": {"action": "mood", "detail": "Injured", "target": "000F6845"}}))
+        assert answer == {"status": consts.STATUS_DONE, "message": MOOD_ANSWER.format(mood="exhausted")}
+        sent = received_commands[0]
+        rank, look, strength = consts.MOODS["exhausted"]
+        assert (sent[consts.KEY_COMMAND_ACTION], sent[consts.KEY_COMMAND_DETAIL], sent[consts.KEY_COMMAND_TARGET]) == ("mood", "exhausted", "")
+        assert (sent[consts.KEY_COMMAND_COUNT], sent[consts.KEY_COMMAND_ITEM_HIGH], sent[consts.KEY_COMMAND_ITEM_LOW]) == (rank, 0, strength)
+        assert (sent[consts.KEY_COMMAND_FACE], sent[consts.KEY_COMMAND_LOOK]) == (consts.EXPRESSIONS[look], look)
+
+    # The voice goes by the mood that was just sent until the state of the game can tell it, then by the state
+    from src.companion import mcp_route
+    assert mcp_route._mood_sent == "exhausted"
+    mcp_route._note_mood_sent("pleased")
+    assert mcp_route._mood_for_voice({"mood": "cold"}) == "pleased"
+    mcp_route._note_mood_sent("")
+    assert mcp_route._mood_for_voice({"mood": "cold"}) == ""
+    mcp_route._mood_sent_at -= mcp_route.MOOD_STATE_DELAY_SECONDS
+    assert mcp_route._mood_for_voice({"mood": "cold"}) == "cold" and mcp_route._mood_for_voice({}) == ""

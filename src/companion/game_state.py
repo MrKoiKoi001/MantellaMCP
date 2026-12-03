@@ -34,6 +34,8 @@ KEY_COMPANION_VALUES: str = "companion"
 KEY_COMPANION_PLACE: str = "companion_place"
 # Only if the companion's face has a look because of the command expression: that look as the AI named it
 KEY_COMPANION_EXPRESSION: str = "companion_expression"
+# Only if the companion has a mood because of the command mood: its name (game mods from protocol 28 on)
+KEY_COMPANION_MOOD: str = "companion_mood"
 # 1 while the companion holds back because of the command passive, 2 while it does not fight at all (passive
 # with 'full'). Left out otherwise
 KEY_COMPANION_PASSIVE: str = "companion_passive"
@@ -333,10 +335,13 @@ NEARBY_LINE_PART_COUNT: int = 5
 SIT_STATES_SEATED: tuple[int, ...] = (3, 4)
 # What the game calls sleeping (Actor.GetSleepState): 3 = asleep, 4 = asleep and about to wake up
 SLEEP_STATES_ASLEEP: tuple[int, ...] = (3, 4)
-WORLD_VALUE_COUNT: int = 7
+WORLD_VALUE_COUNT: int = 8
 WORLD_PLACE_OF_PROTOCOL: int = 4
 WORLD_PLACE_OF_AROUND: int = 5
 WORLD_PLACE_OF_VISIBLE: int = 6
+# How many days have passed in the game (Utility.GetCurrentGameTime without the time of day), for the memory of the
+# companion (see memory.py). Older game mods do not send it
+WORLD_PLACE_OF_GAME_DAY: int = 7
 # What the viewer can see lies within this many degrees to the left and right of where it faces
 # (VisibleHalfAngleDegrees in KI_MCP_Gefaehrte_Loop.psc). The things are filtered by it here
 VISIBLE_HALF_ANGLE_DEGREES: int = 60
@@ -346,7 +351,11 @@ CONTAINER_COUNT_STEP: int = 2
 PLUGIN_VERSION_WITH_SIGHT: int = 15
 # Goes up whenever the lists of numbers in the state change their length or meaning, together with ProtocolNumber
 # in KI_MCP_Gefaehrte_Loop.psc of the game mod. A game mod that sends another number (or none: 0) does not fit this server
+<<<<<<< HEAD
 GAME_PROTOCOL: int = 25
+=======
+GAME_PROTOCOL: int = 28
+>>>>>>> attack_horse_gefaehrte
 CORPSE_VALUE_COUNT: int = 3
 CORPSE_VALUE_COUNT_WITHOUT_KIND: int = 1
 # Older game mods send fewer numbers: only the weather and the time before there were quests,
@@ -498,6 +507,8 @@ def read_game_state(raw: Any) -> dict[str, Any] | None:
         state["around_companion"] = len(world_values) > WORLD_PLACE_OF_AROUND and world_values[WORLD_PLACE_OF_AROUND] != 0
         # Whether the game only listed the characters the viewer can see
         state["visible_only"] = len(world_values) > WORLD_PLACE_OF_VISIBLE and world_values[WORLD_PLACE_OF_VISIBLE] != 0
+        if len(world_values) > WORLD_PLACE_OF_GAME_DAY and world_values[WORLD_PLACE_OF_GAME_DAY] >= 0:
+            state["game_day"] = world_values[WORLD_PLACE_OF_GAME_DAY]
         if len(world_values) > WORLD_PLACE_OF_HEARING:
             state["hearing"] = world_values[WORLD_PLACE_OF_HEARING] != 0
             if state["hearing"]:
@@ -679,7 +690,7 @@ def _read_companion(raw: dict[str, Any]) -> dict[str, Any] | None:
     if hands is not None and len(hands) == HAND_VALUE_COUNT:
         companion["hands"] = {"equipped_right": hands[0], "equipped_left": hands[1], "shown_right": hands[2], "shown_left": hands[3],
                               "drawn": hands[4] != 0}
-    for key, name in ((KEY_COMPANION_PLACE, "place"), (KEY_COMPANION_EXPRESSION, "expression")):
+    for key, name in ((KEY_COMPANION_PLACE, "place"), (KEY_COMPANION_EXPRESSION, "expression"), (KEY_COMPANION_MOOD, "mood")):
         text = raw.get(key)
         if isinstance(text, str) and text.strip() != "":
             companion[name] = text.strip()

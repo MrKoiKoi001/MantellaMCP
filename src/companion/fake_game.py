@@ -191,7 +191,7 @@ def build_state(is_waiting: bool = False, target_ref_id: str = "", is_fleeing: b
                 seat_name: str = "", player_horse_ref_id: str = "", called_horse_ref_id: str = "",
                 horse_names: dict[str, str] | None = None, is_sneaking: bool = False, is_player_sneaking: bool = False,
                 sneak_mode: int = 0, has_events: bool = False, read: str = "", read_page: int = 1,
-                auto_heal_percent: int = consts.AUTO_HEAL_USUAL_PERCENT, lead_state: int = 0) -> dict:
+                auto_heal_percent: int = consts.AUTO_HEAL_USUAL_PERCENT, lead_state: int = 0, mood: str = "") -> dict:
     """Same short form as BuildState in KI_MCP_Gefaehrte_Loop.psc sends. What the numbers mean: game_state.py
 
     Args:
@@ -207,6 +207,7 @@ def build_state(is_waiting: bool = False, target_ref_id: str = "", is_fleeing: b
         look_target_ref_id: What the companion looks at because of the command look_at, or empty
         leader_ref_id: Whom the companion follows because of the command follow with a target, or empty
         expression: The look on the companion's face because of the command expression, or empty
+        mood: The mood the companion is in because of the command mood, or empty
         has_stats: Whether the server asked for the level, the skills and so on of the player
         is_visible_only: Whether the server asked only for what can be seen. The simulator sends the same characters
             and only says that it filtered them
@@ -299,6 +300,8 @@ def build_state(is_waiting: bool = False, target_ref_id: str = "", is_fleeing: b
         state[game_state.KEY_CORPSE_NAME] = "Strongbox"
     if expression != "":
         state[game_state.KEY_COMPANION_EXPRESSION] = expression
+    if mood != "":
+        state[game_state.KEY_COMPANION_MOOD] = mood
     if has_stats:
         state[game_state.KEY_STATS_PLAYER] = PLAYER_STATS
         state[game_state.KEY_STATS_COMPANION] = COMPANION_STATS
@@ -346,8 +349,13 @@ MERCHANT_LINES: list[str] = [
     "1\t00013985\t1\t41\t17\tHunting Bow",
 ]
 
+# What the game mod answers to mood (see the part about mood in KI_MCP_Gefaehrte_Loop.psc)
+MOOD_ANSWER: str = ("You are {mood} now: your walk, your stance and your face show it until 'mood' with 'none'. "
+                    "With your weapon drawn, while you sneak or in the saddle you move as always.")
+MOOD_NONE_ANSWER: str = "You walk, stand and look as usual again."
+
 # What the companion does without changing where it walks, whom it follows or whether it sits
-QUIET_ACTIONS: list[str] = [consts.ACTION_LOOK_AT, consts.ACTION_GESTURE, consts.ACTION_EXPRESSION, consts.ACTION_SAY, consts.ACTION_FACE, consts.ACTION_SNEAK,
+QUIET_ACTIONS: list[str] = [consts.ACTION_LOOK_AT, consts.ACTION_GESTURE, consts.ACTION_EXPRESSION, consts.ACTION_MOOD, consts.ACTION_SAY, consts.ACTION_FACE, consts.ACTION_SNEAK,
                             consts.ACTION_SHEATHE, consts.ACTION_DRAW, consts.ACTION_OPEN, consts.ACTION_CLOSE,
                             consts.ACTION_SAY_TALK, consts.ACTION_SAY_END]
 
@@ -487,6 +495,10 @@ def run_command(action: str, target: str, target_ref_id: str, item_id: str = "",
         if detail in consts.EXPRESSION_NONE_TEXTS:
             return True, "Your face is your own again.", target_ref_id
         return True, f"You look {detail} now. Your face stays like this until 'expression' with 'none'.", target_ref_id
+    if action == consts.ACTION_MOOD:
+        if detail in consts.MOOD_NONE_TEXTS:
+            return True, MOOD_NONE_ANSWER, target_ref_id
+        return True, MOOD_ANSWER.format(mood=detail), target_ref_id
     if action == consts.ACTION_MOVE_TO:
         # A walk can lead to a character, a thing, a door or a place
         if name_of(target) != "" and target != PLAYER_REF_ID:
@@ -760,6 +772,13 @@ def expression_after(action: str, detail: str, expression: str) -> str:
     return "" if detail in consts.EXPRESSION_NONE_TEXTS else detail
 
 
+def mood_after(action: str, detail: str, mood: str) -> str:
+    """Like the game: the companion stays in its mood until 'mood' with 'none'"""
+    if action != consts.ACTION_MOOD:
+        return mood
+    return "" if detail in consts.MOOD_NONE_TEXTS else detail
+
+
 def look_target_after(action: str, target: str, look_target_ref_id: str) -> str:
     """Like the game: the companion keeps looking at the target of 'look_at' until 'look_at' comes without one"""
     return target if action == consts.ACTION_LOOK_AT else look_target_ref_id
@@ -780,6 +799,7 @@ def main():
     look_target_ref_id = ""
     leader_ref_id = ""
     expression = ""
+    mood = ""
     horse_ref_id = ""
     is_riding = False
     is_ride_locked = False
@@ -823,7 +843,7 @@ def main():
                                       is_ride_locked=is_ride_locked, player_horse_ref_id=PLAYER_HORSE_REF_ID,
                                       called_horse_ref_id=called_horse_ref_id, horse_names=horse_names,
                                       is_sneaking=sneak_mode == SNEAK_NUMBERS[consts.SNEAK_ON], sneak_mode=sneak_mode,
-                                      has_events=poll_id == 1, read=wanted_read, read_page=wanted_read_page)
+                                      has_events=poll_id == 1, read=wanted_read, read_page=wanted_read_page, mood=mood)
             # Rays and 'only what can be seen' are built the old way by the game mod as well
             is_built_slow = is_slow_wanted or is_space_wanted or is_visible_wanted
             request_body[consts.KEY_STATE] = built_state if is_built_slow else pack_quick_state(built_state)
@@ -912,6 +932,7 @@ def main():
                 look_target_ref_id = look_target_after(str(action), str(target or ""), look_target_ref_id)
                 leader_ref_id = leader_after(str(action), str(target or ""), leader_ref_id)
                 expression = expression_after(str(action), str(detail or ""), expression)
+                mood = mood_after(str(action), str(detail or ""), mood)
             results.append({
                 consts.KEY_COMMAND_ID: command.get(consts.KEY_COMMAND_ID),
                 consts.KEY_RESULT_OK: is_ok,

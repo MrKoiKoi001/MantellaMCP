@@ -20,7 +20,11 @@ from src.companion.state_text import describe_state, describe_wait
 from src.companion.voice import MAX_TEXT_LENGTH, PIPER_LANGUAGE_NAME, CompanionVoice, clean_text, find_voice_folder
 
 SERVER_NAME: str = "skyrim-companion"
+<<<<<<< HEAD
 SERVER_VERSION: str = "0.67"
+=======
+SERVER_VERSION: str = "0.82"
+>>>>>>> attack_horse_gefaehrte
 # say: the manners of speaking as the AI is told them
 MANNER_NAMES: str = ", ".join(consts.MANNERS)
 # say: the number of the sentence that was started last, the animation that was picked last (so that the next one is
@@ -36,8 +40,13 @@ TOOL_COMMAND: str = "COMMAND"
 # is swapped for the language that voice speaks, see _tools_for
 SAY_LANGUAGE_NOTE: str = "Write it in English: the voice cannot pronounce other languages. "
 TOOL_STATE: str = "STATE"
+# The memory of the companion between sessions (see memory.py). Only there if the server was started with a memory
+TOOL_MEMORY: str = "MEMORY"
+MEMORY_ACTIONS: list[str] = ["index", "read", "write", "forget"]
 # Waits until something happens in the game (see WAIT_DESCRIPTION and CompanionCommandQueue.wait_for_event)
 TOOL_WAIT: str = "WAIT_FOR_EVENT"
+# Marks a tool as only reading, so that the app does not ask the player to allow each call
+READ_ONLY_ANNOTATIONS: dict[str, bool] = {"readOnlyHint": True}
 ARGUMENT_MAX_WAIT: str = "max_wait_seconds"
 # WAIT_FOR_EVENT: a command to carry out before the waiting, with the arguments of COMMAND. So an AI that acts and
 # then keeps watch needs one call instead of two. Two calls in the same turn made the voice app of the AI ask the
@@ -78,10 +87,18 @@ ARGUMENT_AFTER_PREVIOUS: str = "after_previous"
 STEP_FIELDS: list[str] = ["action", "target", "detail", "loud", "quiet", "run", "manner"]
 # How long the sentence of the say that was sent last takes, for a chain that waits until it is spoken
 _last_say_seconds: float = 0.0
+# The mood the last command mood put the companion in, and when. The state of the game tells it a moment later; until
+# then the voice goes by this (see _mood_for_voice)
+_mood_sent: str = ""
+_mood_sent_at: float = float("-inf")
+MOOD_STATE_DELAY_SECONDS: float = 3.0
 MAX_FIND_LENGTH: int = 60
 COMPASS_NAMES: str = ", ".join(consts.COMPASS_NAMES)
 RELATIVE_NAMES: str = ", ".join(consts.RELATIVE_NAMES)
 EXPRESSION_NAMES: str = ", ".join(consts.EXPRESSIONS)
+MOOD_NAMES: str = ", ".join(consts.MOODS)
+# What each mood changes, for the manual
+MOOD_SHOWN: str = "; ".join(f"{name}: {shows}" for name, shows in consts.MOOD_SHOWS.items())
 ROOM_DIRECTION_NAMES: str = ", ".join(consts.ROOM_DIRECTIONS)
 # What the AI may also write for 'around' if it means its own character
 AROUND_COMPANION_WORDS: list[str] = [consts.AROUND_COMPANION, "me", "companion", "self"]
@@ -106,6 +123,12 @@ SERVER_INSTRUCTIONS: str = (
     "nothing behind its back, behind walls or too far away to see. What you know from STATE but the character cannot, "
     "tell the player outside the game instead: in the chat, as a narrator in the third person "
     "(eg 'to the left of our hero a wolf lies in wait'). "
+    "Important rule of the player: whenever you speak in the chat and not with say, you are the voice of the narrator. "
+    "Tell of the player as 'our hero' and of your character by its name, both in the third person "
+    "(eg 'Aela draws her bow while our hero looks for the troll'): never 'I' for your character and never 'you' to the "
+    "player. "
+    "The narrator tells only what is needed or important, and does not speak up after every sentence or command. "
+    "When there is nothing worth telling, answer with a single '.' and nothing else. "
     "Keeping watch: the game cannot call you, so in a spoken conversation you keep watch yourself with WAIT_FOR_EVENT. "
     "It waits until something happens in the game (a fight begins or ends, someone dies, the player goes through a "
     "door or into another place, a quest moves on, someone starts talking to the player, something you started comes "
@@ -117,14 +140,22 @@ SERVER_INSTRUCTIONS: str = (
     "Call COMMAND by itself only while a WAIT_FOR_EVENT of yours is still open and has not answered yet (the player "
     "asks for something in between): then act with COMMAND and start no second WAIT_FOR_EVENT, the open one goes on "
     "waiting. "
+    "Strict rule of the player, above all for say: when no WAIT_FOR_EVENT of yours is open, a say (and every other "
+    "command) goes into WAIT_FOR_EVENT as 'command', never into COMMAND by itself. A say through COMMAND followed by "
+    "a second call makes the app of the player connect anew every time. "
     "When it comes back with nothing, say nothing and call it again. When the player speaks, answer as "
     "always and make sure one call is waiting afterwards. Waiting is the normal state: never tell the player that you wait, that "
     "something is running or that it takes a while, also when you are asked to tell that a tool takes long. "
     "What hangs onto the answer of a COMMAND as 'Meanwhile' happened while no call was waiting: it is the same as a "
     "wake-up, so react to it as you would to one. "
     "In a written chat call it only when the player asks you to keep watch, because there it holds your answer open. "
-    "While your character speaks a sentence of say in the game, do not talk to the player: WAIT_FOR_EVENT tells you "
-    "when the sentence is over."
+    "Important rule of the player: after a say, write nothing in the chat until WAIT_FOR_EVENT has told you that the "
+    "sentence is over. No word before that, also no note that your character answers and no summary of what it says: "
+    "the player hears your character in the game, and everything you write in the chat as well, so two voices would "
+    "talk to him at once. "
+    "Your memory: the first answer of a session begins with what your character keeps between sessions (who it is, "
+    "the rules of the player, running gags, what happened last). Stay that character. With MEMORY you read a topic "
+    "in full, keep something new (a running gag, a person, something the player wants) and forget what is stale."
 )
 
 # The manual. All of this used to stand in the descriptions of the two tools, and an AI is handed the descriptions of
@@ -246,6 +277,14 @@ COMMAND_MANUAL: list[tuple[tuple[str, ...], str]] = [
         "expression = put a look on your face, named in 'detail': " + EXPRESSION_NAMES + ". A number behind it "
         "(1 to 100) makes it weaker, eg 'happy 50'. It stays until 'detail' is 'none'. "
     )),
+    (("mood",), (
+        "mood = how your character feels, named in 'detail': " + MOOD_NAMES + ". Your body and face show it until "
+        "'detail' is 'none': " + MOOD_SHOWN + ". Each one also puts its look on your face (a look you set with "
+        "expression afterwards takes its place). Walk and stance only change while your weapon is put away, not while "
+        "you sneak or sit in the saddle. Pick it yourself from how your character feels and change it when that "
+        "changes: pleased after a good hunt, cold in snow, exhausted when hurt or after a long march, annoyed when "
+        "the player dawdles, playful when you joke, confident before a fight. STATE shows the mood you are in. "
+    )),
     (("say",), (
         "say = speak the text in 'detail' aloud in the game, with the voice of your character, so that the player hears "
         "you there. " + SAY_LANGUAGE_NOTE + "One or two sentences at a time. "
@@ -318,6 +357,18 @@ COMMAND_MANUAL: list[tuple[tuple[str, ...], str]] = [
         "drop = let an item of yours fall to the ground where you stand, to get rid of weight you carry for nothing "
         "(a pot, a broom). What you wear or hold is not dropped: put it away with unequip first. What lies on the ground "
         "anyone can take, and pick_up gets it back. Drop only what the player wants gone or what is plainly ballast. "
+    )),
+    (("store",), (
+        "store = walk to the target, a container (chest, dresser, sack, barrel ...) or a dead body, and put items of yours "
+        "into it. 'detail' names them: the IDs from your inventory in STATE (inventory 'own') with commas between them, "
+        "each with how many behind it if not all of them, eg '0003ADA4 x12, 0003ADA3' (12 of the first, all of the second). "
+        f"'{consts.COUNT_ALL_TEXT}' = everything you neither wear, hold nor have marked as a favorite; your gold stays with you. "
+        f"At most {consts.HAND_OVER_HIGHEST_ITEMS} kinds of items at a time. "
+        "The walk takes a while. You go through the container and put the things in; your next STATE tells you what went in, "
+        "what did not and how many kinds of items are in it now. What you wear or hold you only put in when you name it and "
+        "have taken it off with unequip first. Afterwards you follow or wait as before. A locked container cannot take anything. "
+        "Containers in dungeons, shops and out in the wild can be emptied by the game after some days: only the player's own "
+        "chests (in the player's house) keep things for good. Store only what the player wants stored. "
     )),
     (("give", "take", "drop"), (
         "For give, take and drop 'detail' says how many: a number or 'all', nothing = 1. "
@@ -682,11 +733,11 @@ COMMAND_DESCRIPTION: str = (
     "One or two sentences at a time. 'quiet': true whenever you or the player sneak or enemies are near and have "
     "not noticed you, 'loud': true to call out, target = whom you speak to (nothing = the player), manner = how you "
     "speak. look_at = keep your eyes on the target, gesture = play the gesture in 'detail', expression = put a look "
-    "on your face. "
+    "on your face, mood = how you feel (walk, stance, face). "
     "Things: loot = take what a dead character or a container holds, pick_up = take an item that lies around "
     "(also several, or 'all' around you), open and close = a door that only swings, equip and unequip = hold, wear, "
     "drink, eat or put away an item of yours (the target is the ID of the item from STATE with 'inventory'), favorite "
-    "and unfavorite = mark what you want to fight in, drop = let items of yours fall to the ground, give and take = hand items to the player or take them (take "
+    "and unfavorite = mark what you want to fight in, drop = let items of yours fall to the ground, store = put items of yours into a container, give and take = hand items to the player or take them (take "
     "only when the player wants it), buy and sell = trade with a merchant. "
     "Horses: claim_horse = the target is your horse from now on, release_horse = give it back, mount = get on your "
     "horse, dismount = get off, ride_lock = on: you no longer mount and dismount together with the player, "
@@ -742,6 +793,35 @@ HELP_DESCRIPTION: str = (
     "time there. Read the topic of a command before you use it for the first time in a conversation; after that you know it."
 )
 
+MEMORY_DESCRIPTION: str = (
+    "Your memory between sessions: one small topic per file (at most 2500 characters), each with an importance and a "
+    "one-line summary. The first answer of a session already brings the list of topics, the whole text of the topics "
+    "of your personality, the essential and the important ones, and what happened last. 'action': index = the list of topics; read = "
+    "one topic in full ('topic'); write = keep a topic or replace its text ('topic' = a short name like "
+    "'jarl-balgruuf', 'text', 'summary' = one or two sentences for the list, 'importance' = personality (who you "
+    "are), essential (fixed facts: names, your horse, a house), important, normal or unimportant); forget = take a topic out. To add to a topic, read it, then write the whole new text. "
+    "Keep what matters for later: running gags, people, places with a story, what the player wishes or dislikes. "
+    "Topics you do not read or write for a long time in the game are forgotten by themselves (unimportant after 5 "
+    "game days, normal after 30, important after 60); personality and essential ones never are."
+)
+
+MEMORY_TOOL: dict[str, Any] = {
+    "name": TOOL_MEMORY,
+    "description": MEMORY_DESCRIPTION,
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": MEMORY_ACTIONS},
+            "topic": {"type": "string", "description": "The name of the topic (read, write, forget)."},
+            "text": {"type": "string", "description": "write: the whole text of the topic, at most 2500 characters."},
+            "summary": {"type": "string", "description": "write: one or two sentences for the list of topics."},
+            "importance": {"type": "string", "enum": ["personality", "essential", "important", "normal", "unimportant"],
+                           "description": "write: how important it is. Nothing = as before, or normal for a new topic."},
+        },
+        "required": ["action"],
+    },
+}
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": TOOL_COMMAND,
@@ -753,7 +833,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "action": {"type": "string", "enum": consts.PLAYER_ACTIONS},
                 "target": {"type": "string", "description": "ref_id of the target from STATE: a character (attack, move_to, follow, loot, look_at, face), a container (loot, move_to), a seat (sit, move_to), an item that lies around (pick_up), a horse (claim_horse, release_horse, mount, call_horse, rename_horse), a door (enter, move_to, look_at), a place or a quest target (move_to, look_at, face). For say: whom you speak to (a character; nothing = the player). Or the ID of an item from an inventory (equip, unequip, give, take); for give and take also several IDs with commas between them, for pick_up several ref_ids. Required for these actions, except sit and look_at, and pick_up with 'all'."},
-                "detail": {"type": "string", "description": "Extra information for the action: how many for give and take, the ID of the item for loot (nothing or 'all' = everything), 'all' with the meters and maybe a kind for pick_up, the name of the gesture or 'stop' for gesture, the look or 'none' for expression, the direction (back, left, right) for make_room, the direction and the meters for move, how far to stop in front of the target for move_to, the point of the compass for face, the text to speak for say, the spell name for cast_spell, 'on' or 'off' for ride_lock, the new name for rename_horse, auto, on or off for sneak, the seconds for pause."},
+                "detail": {"type": "string", "description": "Extra information for the action: how many for give and take, the ID of the item for loot (nothing or 'all' = everything), 'all' with the meters and maybe a kind for pick_up, the name of the gesture or 'stop' for gesture, the look or 'none' for expression and for mood, the direction (back, left, right) for make_room, the direction and the meters for move, how far to stop in front of the target for move_to, the point of the compass for face, the text to speak for say, the spell name for cast_spell, 'on' or 'off' for ride_lock, the new name for rename_horse, auto, on or off for sneak, the seconds for pause."},
                 "loud": {"type": "boolean", "description": "Only for say: true = call it out with a raised voice instead of speaking normally."},
                 "quiet": {"type": "boolean", "description": "Only for say: true = say it in a low voice instead of speaking normally, eg while you sneak. Not together with 'loud'."},
                 "run": {"type": "boolean", "description": "Only for move_to, move, enter and follow: true = run instead of walk."},
@@ -772,6 +852,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": TOOL_STATE,
+        "annotations": READ_ONLY_ANNOTATIONS,
         "description": (
             STATE_DESCRIPTION
         ),
@@ -806,6 +887,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": TOOL_HELP,
+        "annotations": READ_ONLY_ANNOTATIONS,
         "description": HELP_DESCRIPTION,
         "inputSchema": {
             "type": "object",
@@ -817,6 +899,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": TOOL_WAIT,
+        "annotations": READ_ONLY_ANNOTATIONS,
         "description": WAIT_DESCRIPTION,
         "inputSchema": {
             "type": "object",
@@ -949,6 +1032,9 @@ async def _handle_message(message: Any, queue: CompanionCommandQueue, voice: Com
         params = {}
 
     if method == "initialize":
+        # A new session of the AI: its first answer brings the memory of the companion (see memory.py)
+        if queue.memory is not None:
+            queue.memory.note_session_start()
         requested_version = params.get("protocolVersion")
         version = requested_version if requested_version in SUPPORTED_PROTOCOL_VERSIONS else FALLBACK_PROTOCOL_VERSION
         return _result(message_id, {
@@ -960,7 +1046,7 @@ async def _handle_message(message: Any, queue: CompanionCommandQueue, voice: Com
     if method == "ping":
         return _result(message_id, {})
     if method == "tools/list":
-        return _result(message_id, {"tools": _tools_for(voice)})
+        return _result(message_id, {"tools": _tools_for(voice, queue)})
     if method == "tools/call":
         return _result(message_id, await _call_tool(params.get("name"), params.get("arguments"), queue, voice, can_wait_long))
     return _error(message_id, -32601, f"Method not found: {method}")
@@ -975,14 +1061,18 @@ def _say_note_for(voice: CompanionVoice | None) -> str:
             "Keep it short, the voice needs a few seconds for every sentence. ")
 
 
-def _tools_for(voice: CompanionVoice | None) -> list[dict[str, Any]]:
-    """The tools as the AI gets them: with the language the voice of the companion speaks in the note about say"""
+def _tools_for(voice: CompanionVoice | None, queue: CompanionCommandQueue | None = None) -> list[dict[str, Any]]:
+    """The tools as the AI gets them: with the language the voice of the companion speaks in the note about say,
+    and MEMORY if the server keeps a memory"""
     note = _say_note_for(voice)
-    if note == SAY_LANGUAGE_NOTE:
+    has_memory = queue is not None and queue.memory is not None
+    if note == SAY_LANGUAGE_NOTE and not has_memory:
         return TOOLS
     tools = copy.deepcopy(TOOLS)
     for tool in tools:
         tool["description"] = str(tool.get("description", "")).replace(SAY_LANGUAGE_NOTE, note)
+    if has_memory:
+        tools.append(copy.deepcopy(MEMORY_TOOL))
     return tools
 
 
@@ -1039,6 +1129,11 @@ async def _call_tool(name: Any, arguments: Any, queue: CompanionCommandQueue, vo
     except Exception:
         log.exception("AI <- %s broke off after %.1f s with an error of the server.", name, time.monotonic() - started)
         raise
+    if queue.memory is not None:
+        start_text = queue.memory.take_start_text(await _game_day_of(queue))
+        content_list = result.get("content") if isinstance(result, dict) else None
+        if start_text != "" and isinstance(content_list, list) and len(content_list) > 0 and isinstance(content_list[0], dict):
+            content_list[0]["text"] = start_text + str(content_list[0].get("text", ""))
     answer = ""
     content = result.get("content") if isinstance(result, dict) else None
     if isinstance(content, list) and len(content) > 0 and isinstance(content[0], dict):
@@ -1046,6 +1141,32 @@ async def _call_tool(name: Any, arguments: Any, queue: CompanionCommandQueue, vo
     log.info("AI <- %s after %.1f s%s: %s", name, time.monotonic() - started, " (ERROR)" if isinstance(result, dict) and result.get("isError") else "",
              shorten(answer))
     return result
+
+
+async def _game_day_of(queue: CompanionCommandQueue) -> int | None:
+    """How many days have passed in the game, as the last state told. None = not known (an older game mod, no state)"""
+    state = await queue.peek_state()
+    game_day = state.get("game_day") if isinstance(state, dict) else None
+    return game_day if isinstance(game_day, int) and not isinstance(game_day, bool) else None
+
+
+def _run_memory(arguments: dict[str, Any], memory: Any, game_day: int | None) -> dict[str, Any]:
+    """MEMORY: the memory of the companion. Needs no game"""
+    action = str(arguments.get("action", "") or "").strip().lower()
+    topic = str(arguments.get("topic", "") or "")
+    if action == "index":
+        return _tool_text(memory.describe_index(), False)
+    if action == "read":
+        text, is_error = memory.read(topic, game_day)
+        return _tool_text(text, is_error)
+    if action == "write":
+        text, is_error = memory.write(topic, str(arguments.get("text", "") or ""), str(arguments.get("summary", "") or ""),
+                                      str(arguments.get("importance", "") or ""), game_day)
+        return _tool_text(text, is_error)
+    if action == "forget":
+        text, is_error = memory.forget(topic)
+        return _tool_text(text, is_error)
+    return _tool_text(f"MEMORY knows the actions {', '.join(MEMORY_ACTIONS)}.", True)
 
 
 async def _run_command_of_wait(command: Any, queue: CompanionCommandQueue, voice: CompanionVoice | None) -> tuple[str, bool, bool]:
@@ -1115,6 +1236,11 @@ async def _run_tool(name: Any, arguments: Any, queue: CompanionCommandQueue, voi
 
     if name == TOOL_WAIT:
         return await _wait_for_event(arguments, queue, can_wait_long, voice)
+
+    if name == TOOL_MEMORY:
+        if queue.memory is None:
+            return _tool_text("This server was started without a memory.", True)
+        return _run_memory(arguments, queue.memory, await _game_day_of(queue))
 
     if name == TOOL_STATE:
         find_gesture = " ".join(str(arguments.get(ARGUMENT_FIND_GESTURE, "") or "").split())[:MAX_FIND_LENGTH]
@@ -1254,6 +1380,8 @@ async def _run_command(arguments: dict[str, Any], queue: CompanionCommandQueue, 
         return {"status": consts.STATUS_FAILED, "message": "pause only waits between commands that follow each other (see 'then' and 'after_previous')."}, True
     if action in consts.TRADE_ACTIONS:
         return await _run_trade(action, target, detail, queue)
+    if action == consts.ACTION_STORE:
+        return await _run_store(target, detail, queue)
     if action == consts.ACTION_PICK_UP:
         # Several things, or everything around. A single thing goes the usual way further down
         picked_up = await _run_pick_up(target, detail, queue)
@@ -1406,6 +1534,33 @@ async def _run_command(arguments: dict[str, Any], queue: CompanionCommandQueue, 
             item = format_ref_id(strength)
         else:
             return {"status": consts.STATUS_FAILED, "message": f"There is no look '{detail}'. The looks: {EXPRESSION_NAMES}"}, True
+    if action == consts.ACTION_MOOD:
+        # The game gets the rank of the mood in the faction of moods and the look that goes with it. The names only go
+        # along for its answer and its state
+        target = ""
+        words = detail.lower().split()
+        word = consts.MOOD_OTHER_WORDS.get(words[0], words[0]) if len(words) > 0 else ""
+        if word == "":
+            return {"status": consts.STATUS_FAILED, "message": f"mood needs the mood in 'detail' ('{consts.MOOD_NONE_TEXTS[0]}' ends it). The moods: {MOOD_NAMES}"}, True
+        if word not in consts.MOOD_NONE_TEXTS and word not in consts.MOODS:
+            return {"status": consts.STATUS_FAILED, "message": f"There is no mood '{word}'. The moods: {MOOD_NAMES}"}, True
+        # A game mod from before this does not know the command
+        state = await queue.peek_state()
+        if isinstance(state, dict):
+            protocol = state.get("protocol")
+            if not isinstance(protocol, int) or protocol < consts.MOOD_PROTOCOL:
+                return {"status": consts.STATUS_FAILED, "message": "mood needs a newer game mod than the one that is running "
+                        "(build and install it again with build.py). Your mood stays as it was."}, True
+        if word in consts.MOOD_NONE_TEXTS:
+            detail = consts.MOOD_NONE_TEXTS[0]
+            count = consts.MOOD_NONE
+            extra = {consts.KEY_COMMAND_FACE: consts.FACE_NONE, consts.KEY_COMMAND_LOOK: ""}
+        else:
+            rank, look, strength = consts.MOODS[word]
+            detail = word
+            count = rank
+            item = format_ref_id(strength)
+            extra = {consts.KEY_COMMAND_FACE: consts.EXPRESSIONS[look], consts.KEY_COMMAND_LOOK: look}
     if action == consts.ACTION_FACE:
         # With a target the game works out the direction. Without one it gets the point of the compass in degrees
         count = consts.FACE_NO_DIRECTION
@@ -1567,7 +1722,24 @@ async def _run_command(arguments: dict[str, Any], queue: CompanionCommandQueue, 
     is_run = arguments.get("run") is True and action in consts.ACTIONS_WITH_RUN
     result = await queue.send_command(action, target, detail, count=count, item=item, run=is_run, talk=gesture_event, extra=extra)
     is_error = result["status"] not in (consts.STATUS_DONE, consts.STATUS_DELIVERED)
+    if action == consts.ACTION_MOOD and not is_error:
+        _note_mood_sent("" if count == consts.MOOD_NONE else detail)
     return result, is_error
+
+
+def _note_mood_sent(mood: str) -> None:
+    """Remembers the mood the companion was just put in, for the voice of what it says right after (see _mood_for_voice)"""
+    global _mood_sent, _mood_sent_at
+    _mood_sent = mood
+    _mood_sent_at = time.monotonic()
+
+
+def _mood_for_voice(companion: dict[str, Any]) -> str:
+    """The mood whose voice speaks: the one just sent with mood, until the state of the game can tell it, else the one
+    the state tells (empty = none)"""
+    if time.monotonic() - _mood_sent_at < MOOD_STATE_DELAY_SECONDS:
+        return _mood_sent
+    return str(companion.get("mood") or "")
 
 
 def _list_differences(quick: Any, slow: Any, path: str = "") -> list[str]:
@@ -1831,6 +2003,79 @@ async def _run_trade(action: str, target: str, detail: str, queue: CompanionComm
     return result, is_error
 
 
+def _read_store_items(detail: str) -> tuple[str, list[tuple[str, int]]]:
+    """Reads the items of a store: IDs with commas between them, each with how many behind it ('0003ADA4 x12')
+
+    Returns:
+        What is wrong with it as text for the AI (empty = nothing) and the items as (ID, how many; COUNT_ALL = all)
+    """
+    items: list[tuple[str, int]] = []
+    for entry in [part.strip() for part in re.split(r"[,;]+", detail) if part.strip() != ""]:
+        words = entry.split()
+        form_id = parse_ref_id(words[0])
+        if form_id is None or form_id == 0:
+            return f"'{words[0]}' is not the ID of an item. Take the IDs from your inventory in STATE (inventory 'own').", []
+        count_text = "".join(words[1:]).lower().lstrip("x*×").strip()
+        if count_text == "" or count_text == consts.COUNT_ALL_TEXT:
+            count = consts.COUNT_ALL
+        elif count_text.isdecimal() and int(count_text) > 0:
+            count = int(count_text)
+        else:
+            return f"'{entry}' does not say how many: write it as 'ID x12', or only the ID for all of them.", []
+        # An item that is named twice goes in once
+        if format_ref_id(form_id) not in [item_id for item_id, _ in items]:
+            items.append((format_ref_id(form_id), count))
+    if len(items) == 0:
+        return f"store needs the items in 'detail': their IDs from your inventory, or '{consts.COUNT_ALL_TEXT}'.", []
+    if len(items) > consts.HAND_OVER_HIGHEST_ITEMS:
+        return f"At most {consts.HAND_OVER_HIGHEST_ITEMS} kinds of items at a time. You named {len(items)}.", []
+    return "", items
+
+
+async def _run_store(target: str, detail: str, queue: CompanionCommandQueue) -> tuple[dict[str, Any], bool]:
+    """store: the companion walks to a container and puts items of its own into it. Returns what the game answered
+    and whether that is an error"""
+    if target == "":
+        return {"status": consts.STATUS_FAILED, "message": "store needs a target: the ref_id of a container from 'Things' in STATE."}, True
+    container_form_id = parse_ref_id(target)
+    if container_form_id is None or container_form_id == 0:
+        return {"status": consts.STATUS_FAILED, "message": f"'{target}' is not a ref_id. Take the container from 'Things' in STATE."}, True
+    state = await queue.peek_state()
+    protocol = state.get("protocol") if isinstance(state, dict) else 0
+    if not isinstance(protocol, int) or protocol < consts.STORE_PROTOCOL:
+        return {"status": consts.STATUS_FAILED, "message": "store needs a newer game mod than the one that is running "
+                "(build and install it again with build.py --install). Nothing was stored."}, True
+    note = ""
+    if detail.lower() == consts.COUNT_ALL_TEXT:
+        # The server works out itself what may go in, from the inventory of the companion
+        state_result = await queue.get_state(inventory=consts.INVENTORY_OWN, is_for_the_ai=False)
+        own_state = state_result.get("state")
+        inventory = own_state.get(KEY_INVENTORY_OWN) if isinstance(own_state, dict) and state_result.get("inventory_wanted") else None
+        if not isinstance(inventory, dict):
+            return {"status": consts.STATUS_FAILED, "message": "The game did not send your inventory in time, so nothing was stored. Try again."}, True
+        items = [(str(item["id"]), consts.COUNT_ALL) for item in inventory["items"] if not item["equipped"] and not item["favorite"]]
+        if len(items) == 0:
+            return {"status": consts.STATUS_FAILED, "message": "You carry nothing to store: everything is worn, held or a favorite."}, True
+        if len(items) > consts.HAND_OVER_HIGHEST_ITEMS or inventory.get("total", 0) > len(inventory["items"]):
+            note = f"That was not all of it: you carry more kinds of items than fit into one go. Store '{consts.COUNT_ALL_TEXT}' once more afterwards."
+        items = items[:consts.HAND_OVER_HIGHEST_ITEMS]
+    else:
+        problem, items = _read_store_items(detail)
+        if problem != "":
+            return {"status": consts.STATUS_FAILED, "message": problem}, True
+    numbers: list[int] = []
+    for item_id, count in items:
+        high, low = split_form_id(parse_ref_id(item_id) or 0)
+        numbers.extend([high, low, count])
+    result = await queue.send_command(consts.ACTION_STORE, target=format_ref_id(container_form_id),
+                                      detail=",".join(item_id for item_id, _ in items), count=len(items),
+                                      extra={consts.KEY_COMMAND_ITEMS: numbers})
+    if note != "":
+        result = dict(result)
+        result["message"] = (str(result.get("message", "")) + " " + note).strip()
+    return result, result["status"] not in (consts.STATUS_DONE, consts.STATUS_DELIVERED)
+
+
 async def _read_hand_over(action: str, target: str, detail: str, queue: CompanionCommandQueue) -> tuple[str, list[tuple[str, int]], str]:
     """Reads a give or take that names several items, or give with 'junk'
 
@@ -2082,7 +2327,9 @@ async def _prepare_speech(text: str, queue: CompanionCommandQueue, voice: Compan
         return (f"The game did not tell which voice {companion.get('name')} has. That needs the newest plugin of the game mod "
                 "(KI_MCP_Gefaehrte.dll, interface version 6)."), 0
     # Making the sound takes a moment (seconds with XTTS), and the server has to keep answering the game meanwhile
-    is_ok, problem, line = await asyncio.to_thread(voice.speak, text, voice_folder, is_loud, is_quiet)
+    is_ok, problem, line = await asyncio.to_thread(voice.speak, text, voice_folder, is_loud, is_quiet, _mood_for_voice(companion))
+    if is_ok and queue.memory is not None:
+        queue.memory.note_recent("said", text, str(state.get("time", "")))
     return ("" if is_ok else problem), line
 
 
