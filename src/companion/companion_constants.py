@@ -255,13 +255,15 @@ class companion_constants:
     MOOD_OTHER_WORDS: dict[str, str] = {"tired": "exhausted", "injured": "exhausted", "freezing": "cold", "glad": "pleased",
                                         "joyful": "pleased", "proud": "confident", "grumpy": "annoyed", "cheeky": "playful"}
     # What each mood changes, for the manual of the AI
+    # (Tested on 03.12.2026: the stances meant for confident, playful and annoyed broke the pose, so those only
+    # change the face for now; the runs of exhausted and pleased looked wrong, so those run as usual)
     MOOD_SHOWS: dict[str, str] = {
-        "confident": "hands on the hips while you stand",
-        "playful": "a playful stance",
-        "annoyed": "arms crossed while you stand",
-        "exhausted": "a tired, limping walk and stance",
-        "cold": "a shivering walk and stance",
-        "pleased": "a light, swinging walk",
+        "confident": "only your face (for a proud stance play the gesture stand_to_attention)",
+        "playful": "only your face",
+        "annoyed": "only your face",
+        "exhausted": "a tired, limping walk and stance, you run as usual",
+        "cold": "a shivering walk, run and stance",
+        "pleased": "a light, swinging walk, you run as usual",
     }
     # mood: the name of the look that goes with it, for the answer of the game and its state
     KEY_COMMAND_LOOK: str = PREFIX + "look"
