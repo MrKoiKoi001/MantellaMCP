@@ -105,7 +105,8 @@ class CompanionCommandQueue:
     # After the player has spoken (WAKE, or the microphone, see mic_wake.py), his words reach the AI only when one of
     # its calls answers, and the app that hands them on needs a moment for that. So for this long every WAIT_FOR_EVENT
     # waits only PLAYER_SHORT_WAIT_SECONDS at the most
-    PLAYER_WORDS_SECONDS: float = 20.0
+    # 0 = off: the AI ends its turn after such a wake-up (see describe_wait), and then his words arrive
+    PLAYER_WORDS_SECONDS: float = 0.0
     PLAYER_SHORT_WAIT_SECONDS: float = 3.0
     # The player entering a place only wakes the AI if it happened at least this long after the AI was told of a
     # change of place the last time (see consts.AREA_EVENT_STARTS)

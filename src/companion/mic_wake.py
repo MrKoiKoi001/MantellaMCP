@@ -36,6 +36,8 @@ SPEECH_END_SECONDS: float = 1.0
 READ_TIMEOUT_SECONDS: float = 2.0
 # After the microphone was gone, it is opened again after this long
 REOPEN_SECONDS: float = 5.0
+# This often the log shows how loud it was at the loudest, for setting mic_wake_level (0.0000 = Windows hands over silence)
+LEVEL_LOG_SECONDS: float = 10.0
 
 
 def block_level(data: bytes) -> float:
@@ -231,12 +233,20 @@ class MicWake:
                 self.__stop.wait(REOPEN_SECONDS)
 
     def __listen(self, microphone) -> None:
+        loudest = 0.0
+        next_level_log = time.monotonic() + LEVEL_LOG_SECONDS
         while not self.__stop.is_set():
             data = microphone.read_block(READ_TIMEOUT_SECONDS)
             if data is None:
                 log.info("MIC no sound came from the microphone for %.0f s, opening it again.", READ_TIMEOUT_SECONDS)
                 return
-            ended = self.detector.feed(block_level(data))
+            level = block_level(data)
+            loudest = max(loudest, level)
+            if time.monotonic() >= next_level_log:
+                log.info("MIC loudest in the last %.0f s: %.4f (speech from %.4f).", LEVEL_LOG_SECONDS, loudest, self.detector.level)
+                loudest = 0.0
+                next_level_log = time.monotonic() + LEVEL_LOG_SECONDS
+            ended = self.detector.feed(level)
             if ended is not None:
                 seconds, loudest = ended
                 log.info("MIC the player spoke for %.1f s (loudest %.3f): waking the AI.", seconds, loudest)
