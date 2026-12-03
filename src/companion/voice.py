@@ -268,7 +268,7 @@ class CompanionVoice:
                          "if a permission is missing, run build.py --install of the game mod again as administrator)")
         return ", ".join(parts)
 
-    def speak(self, text: str, voice_folder: str, is_loud: bool = False, is_quiet: bool = False) -> tuple[bool, str, int]:
+    def speak(self, text: str, voice_folder: str, is_loud: bool = False, is_quiet: bool = False, mood: str = "") -> tuple[bool, str, int]:
         """Turns the text into sound and puts it into the game folder. Takes about a second, so call it from a thread.
 
         Args:
@@ -276,6 +276,7 @@ class CompanionVoice:
             is_loud: Whether the companion calls it out: the sound is made louder, and the sentence ends with an exclamation mark
             is_quiet: Whether the companion says it in a low voice: the sound is made quieter. The voice itself stays
                 the same, neither Piper nor XTTS can whisper. 'loud' wins if both are asked for
+            mood: The mood the companion is in (command mood, empty = none). With XTTS it picks the voice of that mood
 
         Returns:
             Whether it worked, the text for the AI if it did not, and the number of the line the game mod has to speak (1 or 2)
@@ -290,7 +291,7 @@ class CompanionVoice:
             if not os.path.isdir(target_folder):
                 return False, (f"The game has no folder for your voice '{voice_folder}' ({target_folder}). The player has to add the voice "
                                "to voice_folders.txt of the game mod if it is missing there, run build.py --install and restart the game."), 0
-            sound_file, xtts_problem = self.__make_with_xtts(spoken)
+            sound_file, xtts_problem = self.__make_with_xtts(spoken, mood)
             if sound_file == "":
                 # Piper speaks: always without XTTS, and in its place when XTTS does not answer
                 before = "" if xtts_problem == "" else f"XTTS could not speak ({xtts_problem}), and Piper could not step in. "
@@ -360,7 +361,7 @@ class CompanionVoice:
             return text
         return text.rstrip(SENTENCE_ENDINGS + " ") + "!"
 
-    def __make_with_xtts(self, text: str) -> tuple[str, str]:
+    def __make_with_xtts(self, text: str, mood: str = "") -> tuple[str, str]:
         """Lets the XTTS server speak, if one is wanted
 
         Returns:
@@ -370,7 +371,7 @@ class CompanionVoice:
             return "", ""
         sound_file = os.path.join(self.__work_folder, XTTS_OUTPUT_FILE)
         try:
-            self.__xtts.make(text, sound_file)
+            self.__xtts.make(text, sound_file, mood)
         except (OSError, RuntimeError) as error:
             if not self.__is_xtts_down:
                 print(f"Voice: {error}. Piper speaks until the XTTS server answers again.", flush=True)

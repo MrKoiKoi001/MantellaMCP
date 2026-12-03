@@ -20,7 +20,7 @@ from src.companion.state_text import describe_state, describe_wait
 from src.companion.voice import MAX_TEXT_LENGTH, PIPER_LANGUAGE_NAME, CompanionVoice, clean_text, find_voice_folder
 
 SERVER_NAME: str = "skyrim-companion"
-SERVER_VERSION: str = "0.81"
+SERVER_VERSION: str = "0.82"
 # say: the manners of speaking as the AI is told them
 MANNER_NAMES: str = ", ".join(consts.MANNERS)
 # say: the number of the sentence that was started last, the animation that was picked last (so that the next one is
@@ -83,6 +83,11 @@ ARGUMENT_AFTER_PREVIOUS: str = "after_previous"
 STEP_FIELDS: list[str] = ["action", "target", "detail", "loud", "quiet", "run", "manner"]
 # How long the sentence of the say that was sent last takes, for a chain that waits until it is spoken
 _last_say_seconds: float = 0.0
+# The mood the last command mood put the companion in, and when. The state of the game tells it a moment later; until
+# then the voice goes by this (see _mood_for_voice)
+_mood_sent: str = ""
+_mood_sent_at: float = float("-inf")
+MOOD_STATE_DELAY_SECONDS: float = 3.0
 MAX_FIND_LENGTH: int = 60
 COMPASS_NAMES: str = ", ".join(consts.COMPASS_NAMES)
 RELATIVE_NAMES: str = ", ".join(consts.RELATIVE_NAMES)
@@ -1732,7 +1737,24 @@ async def _run_command(arguments: dict[str, Any], queue: CompanionCommandQueue, 
     is_run = arguments.get("run") is True and action in consts.ACTIONS_WITH_RUN
     result = await queue.send_command(action, target, detail, count=count, item=item, run=is_run, talk=gesture_event, extra=extra)
     is_error = result["status"] not in (consts.STATUS_DONE, consts.STATUS_DELIVERED)
+    if action == consts.ACTION_MOOD and not is_error:
+        _note_mood_sent("" if count == consts.MOOD_NONE else detail)
     return result, is_error
+
+
+def _note_mood_sent(mood: str) -> None:
+    """Remembers the mood the companion was just put in, for the voice of what it says right after (see _mood_for_voice)"""
+    global _mood_sent, _mood_sent_at
+    _mood_sent = mood
+    _mood_sent_at = time.monotonic()
+
+
+def _mood_for_voice(companion: dict[str, Any]) -> str:
+    """The mood whose voice speaks: the one just sent with mood, until the state of the game can tell it, else the one
+    the state tells (empty = none)"""
+    if time.monotonic() - _mood_sent_at < MOOD_STATE_DELAY_SECONDS:
+        return _mood_sent
+    return str(companion.get("mood") or "")
 
 
 def _list_differences(quick: Any, slow: Any, path: str = "") -> list[str]:
@@ -2320,7 +2342,7 @@ async def _prepare_speech(text: str, queue: CompanionCommandQueue, voice: Compan
         return (f"The game did not tell which voice {companion.get('name')} has. That needs the newest plugin of the game mod "
                 "(KI_MCP_Gefaehrte.dll, interface version 6)."), 0
     # Making the sound takes a moment (seconds with XTTS), and the server has to keep answering the game meanwhile
-    is_ok, problem, line = await asyncio.to_thread(voice.speak, text, voice_folder, is_loud, is_quiet)
+    is_ok, problem, line = await asyncio.to_thread(voice.speak, text, voice_folder, is_loud, is_quiet, _mood_for_voice(companion))
     if is_ok and queue.memory is not None:
         queue.memory.note_recent("said", text, str(state.get("time", "")))
     return ("" if is_ok else problem), line

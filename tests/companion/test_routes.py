@@ -1759,6 +1759,15 @@ def test_xtts_speaks_instead_of_piper_and_piper_steps_in(tmp_path):
         assert rate_of(2) == piper_rate
         assert voice.speak("Wieder da.", "FemaleEvenToned") == (True, "", 1)
         assert rate_of(1) == xtts_rate
+        # A mood with a voice of its own speaks with it, any other mood and no mood with the usual voice
+        moody = CompanionVoice(str(game_folder), str(tmp_path / "piper"), piper_command=[sys.executable, str(piper)],
+                               xtts=XttsVoice(url, "aela", "de", mood_voices={"Pleased": "aela_froh", "cold": " "}))
+        asked.clear()
+        for mood in ("pleased", "cold", "", "annoyed"):
+            assert moody.speak("Hallo.", "FemaleEvenToned", mood=mood)[0] is True
+        assert [wanted["voice"] for wanted in asked] == ["aela_froh", "aela", "aela", "aela"]
+        assert "in a mood pleased 'aela_froh'" in XttsVoice(url, "aela", mood_voices={"pleased": "aela_froh", "cold": "aela"}).describe_setup()
+        assert "in a mood" not in XttsVoice(url, "aela", mood_voices={"cold": "aela"}).describe_setup()
 
         # The AI is told to write in the language of the voice, and in English when Piper speaks
         with TestClient(create_app(TOKEN, hold_seconds=0.1, voice=voice)) as client:
@@ -1792,6 +1801,10 @@ def test_xtts_speaks_instead_of_piper_and_piper_steps_in(tmp_path):
     assert (settings.voice, settings.xtts_url, settings.xtts_voice, settings.xtts_language) == (VOICE_XTTS, DEFAULT_XTTS_URL, "lydia", "en")
     file.write_text("[companion]\nvoice = xtss\n", encoding="utf-8")
     assert load_settings(str(file))[0].voice == VOICE_PIPER
+    # A voice of its own for a mood
+    assert settings.xtts_mood_voices == {}
+    file.write_text("[companion]\nvoice = xtts\nxtts_mood_voices = pleased: aela_froh, Annoyed = aela_genervt, broken, cold:\n", encoding="utf-8")
+    assert load_settings(str(file))[0].xtts_mood_voices == {"pleased": "aela_froh", "annoyed": "aela_genervt"}
 
 
 def test_the_xtts_server_is_started_when_asked_for(tmp_path):
@@ -4557,3 +4570,13 @@ def test_mood_shows_how_the_companion_feels_by_its_walk_stance_and_face():
         assert (sent[consts.KEY_COMMAND_ACTION], sent[consts.KEY_COMMAND_DETAIL], sent[consts.KEY_COMMAND_TARGET]) == ("mood", "exhausted", "")
         assert (sent[consts.KEY_COMMAND_COUNT], sent[consts.KEY_COMMAND_ITEM_HIGH], sent[consts.KEY_COMMAND_ITEM_LOW]) == (rank, 0, strength)
         assert (sent[consts.KEY_COMMAND_FACE], sent[consts.KEY_COMMAND_LOOK]) == (consts.EXPRESSIONS[look], look)
+
+    # The voice goes by the mood that was just sent until the state of the game can tell it, then by the state
+    from src.companion import mcp_route
+    assert mcp_route._mood_sent == "exhausted"
+    mcp_route._note_mood_sent("pleased")
+    assert mcp_route._mood_for_voice({"mood": "cold"}) == "pleased"
+    mcp_route._note_mood_sent("")
+    assert mcp_route._mood_for_voice({"mood": "cold"}) == ""
+    mcp_route._mood_sent_at -= mcp_route.MOOD_STATE_DELAY_SECONDS
+    assert mcp_route._mood_for_voice({"mood": "cold"}) == "cold" and mcp_route._mood_for_voice({}) == ""

@@ -46,17 +46,21 @@ class XttsVoice:
     """Asks an XTTS server for the sound of a sentence"""
 
     def __init__(self, url: str = DEFAULT_XTTS_URL, voice: str = DEFAULT_XTTS_VOICE, language: str = DEFAULT_XTTS_LANGUAGE,
-                 speed: float = DEFAULT_XTTS_SPEED) -> None:
+                 speed: float = DEFAULT_XTTS_SPEED, mood_voices: dict[str, str] | None = None) -> None:
         """
         Args:
             url: Where the XTTS server listens, without a route (eg http://127.0.0.1:8880)
             voice: A voice the XTTS server knows: one of those built in, or the name of a recording in its folder of voices
             language: The language the text is in, as XTTS names it (eg de)
             speed: How fast the voice speaks (1.0 = normal, 1.2 = a fifth faster)
+            mood_voices: The voice for each mood of the command mood (name of the mood -> voice the XTTS server knows).
+                A mood that is not in it, and no mood at all, speaks with 'voice'
         """
         self.__speed: float = min(max(speed, LOWEST_XTTS_SPEED), HIGHEST_XTTS_SPEED)
         self.__url: str = url.strip().rstrip("/")
         self.__voice: str = voice.strip()
+        self.__mood_voices: dict[str, str] = {mood.strip().lower(): name.strip() for mood, name in (mood_voices or {}).items()
+                                              if mood.strip() != "" and name.strip() != ""}
         self.__language: str = language.strip().lower()
         # The server runs on this machine. A proxy that is set for the internet must not get in between
         self.__opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -110,15 +114,26 @@ class XttsVoice:
 
     def describe_setup(self) -> str:
         """Which XTTS server, voice and language, for the start of the server"""
-        return f"XTTS at {self.__url}, voice '{self.__voice}', language {self.language_name}, speed {self.__speed:g}"
+        text = f"XTTS at {self.__url}, voice '{self.__voice}', language {self.language_name}, speed {self.__speed:g}"
+        others = {mood: name for mood, name in self.__mood_voices.items() if name != self.__voice}
+        if len(others) > 0:
+            text += ", in a mood " + ", ".join(f"{mood} '{name}'" for mood, name in others.items())
+        return text
 
-    def make(self, text: str, sound_file: str) -> None:
+    def voice_for(self, mood: str = "") -> str:
+        """The voice the XTTS server is asked for: the one of the mood, if it has one of its own"""
+        return self.__mood_voices.get(mood.strip().lower(), self.__voice)
+
+    def make(self, text: str, sound_file: str, mood: str = "") -> None:
         """Lets the XTTS server speak the text and saves the sound
+
+        Args:
+            mood: The mood the companion is in (see the command mood). It picks the voice from mood_voices
 
         Raises:
             RuntimeError: The server did not answer, or what it sent is no sound
         """
-        body = json.dumps({"input": text, "voice": self.__voice, "language": self.__language, "speed": self.__speed}).encode("utf-8")
+        body = json.dumps({"input": text, "voice": self.voice_for(mood), "language": self.__language, "speed": self.__speed}).encode("utf-8")
         request = urllib.request.Request(self.__url + SPEECH_ROUTE, data=body, headers={"Content-Type": "application/json"}, method="POST")
         try:
             with self.__opener.open(request, timeout=SPEECH_TIMEOUT_SECONDS) as answer:

@@ -27,6 +27,7 @@ KEY_VOICE: str = "voice"
 KEY_PIPER_VOICE: str = "piper_voice"
 KEY_XTTS_URL: str = "xtts_url"
 KEY_XTTS_VOICE: str = "xtts_voice"
+KEY_XTTS_MOOD_VOICES: str = "xtts_mood_voices"
 KEY_XTTS_SPEED: str = "xtts_speed"
 KEY_XTTS_LANGUAGE: str = "xtts_language"
 KEY_XTTS_START: str = "xtts_start"
@@ -103,6 +104,12 @@ DEFAULT_TEXT: str = f"""; Settings of the AI companion server. The server reads 
 ; Empty: {DEFAULT_XTTS_VOICE}
 {KEY_XTTS_VOICE} =
 
+; Only for {KEY_VOICE} = {VOICE_XTTS}: a voice of its own for a mood of the command mood (confident, playful, annoyed,
+; exhausted, cold, pleased), eg one made from glad recordings for pleased. Written as mood: voice, with commas between them,
+; eg pleased: aela_froh, annoyed: aela_genervt. The voice has to be one the XTTS server knows.
+; Empty, and for every mood that is not named: the voice above
+{KEY_XTTS_MOOD_VOICES} =
+
 ; Only for {KEY_VOICE} = {VOICE_XTTS}: how fast the voice speaks. 1.0 = as the voice speaks on its own, 1.2 = a fifth faster
 ; ({LOWEST_XTTS_SPEED} to {HIGHEST_XTTS_SPEED}). The XTTS server gets it as "speed".
 ; Empty: {DEFAULT_XTTS_SPEED}
@@ -168,6 +175,8 @@ class CompanionSettings:
     piper_voice: str = ""
     xtts_url: str = DEFAULT_XTTS_URL
     xtts_voice: str = DEFAULT_XTTS_VOICE
+    # The voice for a mood of the command mood (name of the mood -> voice), empty = always xtts_voice
+    xtts_mood_voices: dict[str, str] = field(default_factory=dict)
     xtts_speed: float = DEFAULT_XTTS_SPEED
     xtts_language: str = DEFAULT_XTTS_LANGUAGE
     xtts_start: str = ""
@@ -178,6 +187,19 @@ class CompanionSettings:
     lipgen_folder: str = ""
     facefx_folder: str = ""
     fonix_file: str = ""
+
+
+def read_mood_voices(text: str) -> dict[str, str]:
+    """Reads xtts_mood_voices ("pleased: aela_froh, annoyed: aela_genervt"; = instead of : works too). Parts without
+    a mood or a voice are left out"""
+    voices: dict[str, str] = {}
+    for part in text.split(","):
+        mood, separator, name = part.replace("=", ":").partition(":")
+        mood = mood.strip().lower()
+        name = name.strip().strip('"').strip()
+        if separator != "" and mood != "" and name != "":
+            voices[mood] = name
+    return voices
 
 
 def load_settings(file: str = SETTINGS_FILE) -> tuple[CompanionSettings, str]:
@@ -222,6 +244,7 @@ def load_settings(file: str = SETTINGS_FILE) -> tuple[CompanionSettings, str]:
     settings.piper_voice = read(KEY_PIPER_VOICE)
     settings.xtts_url = read(KEY_XTTS_URL) or DEFAULT_XTTS_URL
     settings.xtts_voice = read(KEY_XTTS_VOICE) or DEFAULT_XTTS_VOICE
+    settings.xtts_mood_voices = read_mood_voices(read(KEY_XTTS_MOOD_VOICES))
     try:
         # A comma is a decimal point for someone who writes German
         settings.xtts_speed = min(max(float(read(KEY_XTTS_SPEED).replace(",", ".")), LOWEST_XTTS_SPEED), HIGHEST_XTTS_SPEED)
