@@ -8,6 +8,7 @@ import configparser
 import os
 from dataclasses import dataclass, field
 
+from src.companion.mic_wake import DEFAULT_LEVEL as DEFAULT_MIC_WAKE_LEVEL, HIGHEST_LEVEL as HIGHEST_MIC_WAKE_LEVEL, LOWEST_LEVEL as LOWEST_MIC_WAKE_LEVEL
 from src.companion.voice import DEFAULT_GAME_FOLDER, DEFAULT_PIPER_FOLDER
 from src.companion.xtts import DEFAULT_XTTS_LANGUAGE, DEFAULT_XTTS_SPEED, DEFAULT_XTTS_URL, DEFAULT_XTTS_VOICE, HIGHEST_XTTS_SPEED, LOWEST_XTTS_SPEED
 
@@ -43,6 +44,9 @@ KEY_LIPS: str = "lips"
 KEY_LIPGEN_FOLDER: str = "lipgen_folder"
 KEY_FACEFX_FOLDER: str = "facefx_folder"
 KEY_FONIX_FILE: str = "fonix_file"
+# The microphone ends the open WAIT_FOR_EVENT when the player has spoken (see mic_wake.py)
+KEY_MIC_WAKE: str = "mic_wake"
+KEY_MIC_WAKE_LEVEL: str = "mic_wake_level"
 ON_WORDS: list[str] = ["on", "yes", "true", "1"]
 
 DEFAULT_TEXT: str = f"""; Settings of the AI companion server. The server reads them when it starts.
@@ -158,6 +162,17 @@ DEFAULT_TEXT: str = f"""; Settings of the AI companion server. The server reads 
 ;    the Creation Kit was installed for). The file with its folder.
 ;    Empty: FonixData.cdf in the folder of FaceFXWrapper.exe
 {KEY_FONIX_FILE} =
+
+; on = the server listens to the default microphone of Windows. When the player has said something and is quiet again
+;      for a second, the WAIT_FOR_EVENT of the AI that is open ends, so that his words reach the AI at once (for a voice
+;      app that hands them on to the session that plays the character). Nothing is recorded. Best with a headset, so
+;      that the voice of the companion does not come into the microphone.
+; off = it does not listen.
+{KEY_MIC_WAKE} = off
+
+; Only for {KEY_MIC_WAKE} = on: from how loud on a sound counts as speech, 0.002 (very quiet) to 0.5. The log file shows
+; after every sentence how loud it was at the loudest ("MIC the player spoke ..."). Empty: {DEFAULT_MIC_WAKE_LEVEL}
+{KEY_MIC_WAKE_LEVEL} =
 """
 
 
@@ -187,6 +202,8 @@ class CompanionSettings:
     lipgen_folder: str = ""
     facefx_folder: str = ""
     fonix_file: str = ""
+    mic_wake: bool = False
+    mic_wake_level: float = DEFAULT_MIC_WAKE_LEVEL
 
 
 def read_mood_voices(text: str) -> dict[str, str]:
@@ -264,4 +281,9 @@ def load_settings(file: str = SETTINGS_FILE) -> tuple[CompanionSettings, str]:
     settings.lipgen_folder = read(KEY_LIPGEN_FOLDER)
     settings.facefx_folder = read(KEY_FACEFX_FOLDER)
     settings.fonix_file = read(KEY_FONIX_FILE)
+    settings.mic_wake = read(KEY_MIC_WAKE).lower() in ON_WORDS
+    try:
+        settings.mic_wake_level = min(max(float(read(KEY_MIC_WAKE_LEVEL).replace(",", ".")), LOWEST_MIC_WAKE_LEVEL), HIGHEST_MIC_WAKE_LEVEL)
+    except ValueError:
+        pass
     return settings, os.path.abspath(file)

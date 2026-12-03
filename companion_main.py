@@ -10,6 +10,7 @@ are in companion.ini next to this file.
 The server makes that file with its notes when it is missing (see src/companion/settings.py).
 """
 import argparse
+import asyncio
 import os
 import secrets
 
@@ -24,6 +25,7 @@ from src.companion.game_state import GAME_PROTOCOL
 from src.companion.server_log import log, start_log_file
 from src.companion.lips import LipSync
 from src.companion.memory import MEMORY_FOLDER, CompanionMemory
+from src.companion.mic_wake import MicWake
 from src.companion.settings import SETTINGS_FILE, VOICE_XTTS, load_settings
 from src.companion.voice import CompanionVoice
 from src.companion.xtts import XttsVoice
@@ -65,7 +67,29 @@ def create_app(token: str, hold_seconds: float = DEFAULT_HOLD_SECONDS, voice: Co
         queue.memory = CompanionMemory(memory_folder)
     add_game_route(app, queue)
     add_mcp_route(app, queue, token, voice)
+    app.state.queue = queue
     return app
+
+
+def add_mic_wake(app: FastAPI, level: float) -> MicWake:
+    """Listens to the microphone while the server runs and ends the open WAIT_FOR_EVENT after every sentence of the
+    player (see mic_wake.py). The microphone thread hands that over to the loop of the server"""
+    queue: CompanionCommandQueue = app.state.queue
+    loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
+
+    def on_speech_end(_seconds: float, _loudest: float) -> None:
+        loop = loop_holder.get("loop")
+        if loop is not None:
+            asyncio.run_coroutine_threadsafe(queue.wake_for_player(), loop)
+
+    mic = MicWake(on_speech_end, level)
+
+    async def on_start() -> None:
+        loop_holder["loop"] = asyncio.get_running_loop()
+
+    app.add_event_handler("startup", on_start)
+    app.add_event_handler("shutdown", mic.stop)
+    return mic
 
 
 def main():
@@ -90,6 +114,7 @@ def main():
     lip_files_change = voice.prepare_lip_files()
     app = create_app(token, args.hold_seconds, voice, settings.mute_game_lines, game_folder, memory_folder=MEMORY_FOLDER)
     log_file = start_log_file()
+    mic_text = add_mic_wake(app, settings.mic_wake_level).start() if settings.mic_wake else 'off'
     log.info("SERVER started: version %s, protocol %d, port %d, a request of the game is held for %.0f s.", SERVER_VERSION, GAME_PROTOCOL, args.port, args.hold_seconds)
 
     print("")
@@ -109,6 +134,7 @@ def main():
     print(f"  Volume of the voice: {settings.voice_volume} %, hands move while talking: {'on' if settings.talk_gestures else 'off'}")
     print(f"  The game's own sentences of the companion: {'cut off' if settings.mute_game_lines else 'left as they are'}")
     print(f"  Lips of the companion: {voice.describe_lips()}")
+    print(f"  Microphone ends the waiting of the AI when you have spoken: {mic_text}")
     if lip_files_change != "":
         print(f"  Lip files: {lip_files_change}")
     print("")

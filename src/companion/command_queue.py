@@ -102,6 +102,11 @@ class CompanionCommandQueue:
     WATCH_LONGEST_SECONDS: float = 1200.0
     # Two wake-ups lie at least this far apart, so that what happens in a row comes in one answer
     WAKE_GAP_SECONDS: float = 6.0
+    # After the player has spoken (WAKE, or the microphone, see mic_wake.py), his words reach the AI only when one of
+    # its calls answers, and the app that hands them on needs a moment for that. So for this long every WAIT_FOR_EVENT
+    # waits only PLAYER_SHORT_WAIT_SECONDS at the most
+    PLAYER_WORDS_SECONDS: float = 20.0
+    PLAYER_SHORT_WAIT_SECONDS: float = 3.0
     # The player entering a place only wakes the AI if it happened at least this long after the AI was told of a
     # change of place the last time (see consts.AREA_EVENT_STARTS)
     AREA_QUIET_SECONDS: float = 30.0
@@ -160,6 +165,7 @@ class CompanionCommandQueue:
         # WAKE: the player has said something that reaches the AI by another way (a voice app that hands it on), so the
         # open WAIT_FOR_EVENT is to end at once (see wake_for_player)
         self.__is_player_wake: bool = False
+        self.__player_spoke_time: float = float("-inf")
         # When the AI was told last that the player entered or left a place (see AREA_QUIET_SECONDS)
         self.__last_area_told_time: float = float("-inf")
         # say: until when the companion speaks in the game, and whether the AI has been told that it is done
@@ -580,13 +586,15 @@ class CompanionCommandQueue:
             self.__changed.notify_all()
 
     async def wake_for_player(self) -> bool:
-        """WAKE: ends the WAIT_FOR_EVENT that is open at once, because the player has said something that reaches the AI
-        by another way. Nothing in the game changes
+        """WAKE (or the microphone, see mic_wake.py): ends the WAIT_FOR_EVENT that is open at once, because the player has
+        said something that reaches the AI by another way. For PLAYER_WORDS_SECONDS the calls after it wait only briefly,
+        so that the words also get through when they arrive a little later. Nothing in the game changes
 
         Returns:
-            False if no WAIT_FOR_EVENT was open (then nothing is kept for a later one)
+            False if no WAIT_FOR_EVENT was open (then no call is woken later because of this)
         """
         async with self.__changed:
+            self.__player_spoke_time = time.monotonic()
             if self.__watcher_count == 0:
                 return False
             self.__is_player_wake = True
@@ -614,6 +622,9 @@ class CompanionCommandQueue:
             self.__changed.notify_all()
             started = time.monotonic()
             deadline = started + min(max(max_wait_seconds, 0.0), self.WATCH_LONGEST_SECONDS)
+            if started - self.__player_spoke_time < self.PLAYER_WORDS_SECONDS:
+                # The player has just spoken: his words may still be on their way to the AI (see PLAYER_WORDS_SECONDS)
+                deadline = min(deadline, started + self.PLAYER_SHORT_WAIT_SECONDS)
             is_awake = False
             try:
                 while True:

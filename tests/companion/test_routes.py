@@ -4449,7 +4449,7 @@ def test_memory_comes_once_with_the_first_answer_of_a_session(tmp_path):
     folder = str(tmp_path / "memory")
     client = TestClient(create_app(TOKEN, hold_seconds=0.1, memory_folder=folder))
     tools = rpc(client, "tools/list").json()["result"]["tools"]
-    assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT", "MEMORY"]
+    assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT", "WAKE", "MEMORY"]
     rpc(client, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
     first = tool_text(rpc(client, "tools/call", {"name": "HELP", "arguments": {"topic": "say"}}))
     assert first.startswith("YOUR MEMORY")
