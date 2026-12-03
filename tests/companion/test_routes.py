@@ -4189,7 +4189,7 @@ def test_the_microphone_wakes_the_ai_after_a_sentence_of_the_player(tmp_path):
     levels = [0.2] * 10 + [0.0] * 6 + [0.3] * 10 + [0.0] * 19
     assert all(detector.feed(level) is None for level in levels)
     ended = detector.feed(0.0)
-    assert ended is not None and abs(ended[0] - 1.55) < 0.06 and ended[1] == 0.3
+    assert ended is not None and abs(ended[0] - 1.3) < 0.06 and ended[1] == 0.3
     assert all(detector.feed(0.0) is None for _ in range(40))
 
     # The thread reads the microphone and reports each sentence

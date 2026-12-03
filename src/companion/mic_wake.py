@@ -76,7 +76,8 @@ class SpeechEndDetector:
                 self.__is_speaking = True
         else:
             self.__quiet_seconds += self.block_seconds
-        if self.__is_speaking:
+        if self.__loud_seconds > 0.0:
+            # The sentence counts from its first loud moment on
             self.__speech_seconds += self.block_seconds
         if self.__quiet_seconds + 1e-9 < self.end_seconds:
             return None
