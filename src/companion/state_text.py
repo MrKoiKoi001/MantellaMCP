@@ -620,7 +620,10 @@ def describe_wait(result: dict[str, Any], tool_name: str) -> str:
         speech_lines.append(f"You are still speaking in the game, for about {speaking_seconds} s: say nothing to the player until that is over.")
     news = (report_lines + _describe_events(result.get("events"))
             + _describe_heard(result.get("heard"), state.get("companion") if isinstance(state, dict) else None))
-    if result.get("woken") and len(news) > 0:
+    if result.get("player_woke"):
+        head = (f"The player has said something to you (after {waited} s of waiting): his words reach you by another way, "
+                "next to this answer.")
+    elif result.get("woken") and len(news) > 0:
         head = f"Something happened (after {waited} s of waiting)."
     elif result.get("woken"):
         head = f"Your sentence is over (after {waited} s of waiting)."
@@ -630,7 +633,9 @@ def describe_wait(result: dict[str, Any], tool_name: str) -> str:
         head = f"Nothing happened in {waited} s."
     if not result.get("connected"):
         head += " The game is not connected right now (not running, in a menu or at a loading screen)."
-    if result.get("woken") and len(news) > 0:
+    if result.get("player_woke"):
+        tail = f"Answer the player as always, then call {tool_name} again."
+    elif result.get("woken") and len(news) > 0:
         tail = (f"React as your character if this is worth a word or a deed (a command goes into 'command' of your next {tool_name}, "
                 f"not into a call of its own), then call {tool_name} again.")
     elif result.get("woken"):

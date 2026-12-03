@@ -20,7 +20,7 @@ from src.companion.state_text import describe_state, describe_wait
 from src.companion.voice import MAX_TEXT_LENGTH, PIPER_LANGUAGE_NAME, CompanionVoice, clean_text, find_voice_folder
 
 SERVER_NAME: str = "skyrim-companion"
-SERVER_VERSION: str = "0.83"
+SERVER_VERSION: str = "0.84"
 # say: the manners of speaking as the AI is told them
 MANNER_NAMES: str = ", ".join(consts.MANNERS)
 # say: the number of the sentence that was started last, the animation that was picked last (so that the next one is
@@ -41,6 +41,9 @@ TOOL_MEMORY: str = "MEMORY"
 MEMORY_ACTIONS: list[str] = ["index", "read", "write", "forget"]
 # Waits until something happens in the game (see WAIT_DESCRIPTION and CompanionCommandQueue.wait_for_event)
 TOOL_WAIT: str = "WAIT_FOR_EVENT"
+# Ends the open WAIT_FOR_EVENT at once. For a voice app that only hands the player's words on to the session that plays
+# the character: there the words arrive only when the open call answers (see CompanionCommandQueue.wake_for_player)
+TOOL_WAKE: str = "WAKE"
 # Marks a tool as only reading, so that the app does not ask the player to allow each call
 READ_ONLY_ANNOTATIONS: dict[str, bool] = {"readOnlyHint": True}
 ARGUMENT_MAX_WAIT: str = "max_wait_seconds"
@@ -145,6 +148,8 @@ SERVER_INSTRUCTIONS: str = (
     "What hangs onto the answer of a COMMAND as 'Meanwhile' happened while no call was waiting: it is the same as a "
     "wake-up, so react to it as you would to one. "
     "In a written chat call it only when the player asks you to keep watch, because there it holds your answer open. "
+    "If you only hand the player's spoken words on to another session that plays the character, call WAKE right after "
+    "each time you hand something on, and use none of the other tools. "
     "Important rule of the player: after a say, write nothing in the chat until WAIT_FOR_EVENT has told you that the "
     "sentence is over. No word before that, also no note that your character answers and no summary of what it says: "
     "the player hears your character in the game, and everything you write in the chat as well, so two voices would "
@@ -929,6 +934,13 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": TOOL_WAKE,
+        "annotations": READ_ONLY_ANNOTATIONS,
+        "description": ("Only for a session that hands the player's spoken words on to the session playing the character: call "
+                        f"it right after, so the {TOOL_WAIT} open there ends at once. Changes nothing in the game."),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -1243,6 +1255,11 @@ async def _run_tool(name: Any, arguments: Any, queue: CompanionCommandQueue, voi
 
     if name == TOOL_WAIT:
         return await _wait_for_event(arguments, queue, can_wait_long, voice)
+
+    if name == TOOL_WAKE:
+        if await queue.wake_for_player():
+            return _tool_text(f"Done: the open {TOOL_WAIT} ends now, the other session reads the words.", False)
+        return _tool_text(f"No {TOOL_WAIT} was open, so there was nothing to end: the other session reads the words anyway.", False)
 
     if name == TOOL_MEMORY:
         if queue.memory is None:

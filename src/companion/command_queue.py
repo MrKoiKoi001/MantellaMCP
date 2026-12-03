@@ -157,6 +157,9 @@ class CompanionCommandQueue:
         self.__watch_generation: int = 0
         self.__watcher_count: int = 0
         self.__last_wake_time: float = float("-inf")
+        # WAKE: the player has said something that reaches the AI by another way (a voice app that hands it on), so the
+        # open WAIT_FOR_EVENT is to end at once (see wake_for_player)
+        self.__is_player_wake: bool = False
         # When the AI was told last that the player entered or left a place (see AREA_QUIET_SECONDS)
         self.__last_area_told_time: float = float("-inf")
         # say: until when the companion speaks in the game, and whether the AI has been told that it is done
@@ -576,6 +579,20 @@ class CompanionCommandQueue:
             self.__is_speech_end_told = False
             self.__changed.notify_all()
 
+    async def wake_for_player(self) -> bool:
+        """WAKE: ends the WAIT_FOR_EVENT that is open at once, because the player has said something that reaches the AI
+        by another way. Nothing in the game changes
+
+        Returns:
+            False if no WAIT_FOR_EVENT was open (then nothing is kept for a later one)
+        """
+        async with self.__changed:
+            if self.__watcher_count == 0:
+                return False
+            self.__is_player_wake = True
+            self.__changed.notify_all()
+            return True
+
     async def wait_for_event(self, max_wait_seconds: float) -> dict[str, Any]:
         """WAIT_FOR_EVENT: waits until something happens in the game that the AI should hear of at once (see
         __wake_reason), or until the time is up. Meanwhile the game asks every WATCH_HOLD_SECONDS and sends all that
@@ -585,7 +602,7 @@ class CompanionCommandQueue:
         Returns:
             A dictionary with 'taken_over', 'woken' (False = the time was up), 'waited_seconds', 'connected', 'state' (the
             last state the game sent, not a fresh one), 'speech_over' (the companion finished a sentence of say meanwhile),
-            'speaking_seconds' (how long it still speaks), and 'heard', 'events' and 'reports' as get_state gives them:
+            'speaking_seconds' (how long it still speaks), 'player_woke' (WAKE ended it, see wake_for_player), and 'heard', 'events' and 'reports' as get_state gives them:
             everything since the AI asked the last time, which is forgotten afterwards
         """
         async with self.__changed:
@@ -614,10 +631,16 @@ class CompanionCommandQueue:
             now = time.monotonic()
             result: dict[str, Any] = {"taken_over": self.__watch_generation != own_generation, "woken": is_awake,
                                       "waited_seconds": now - started, "connected": self.__is_game_connected(), "state": self.__state,
-                                      "speech_over": False, "speaking_seconds": 0, "heard": [], "events": [], "reports": []}
+                                      "speech_over": False, "speaking_seconds": 0, "player_woke": False, "heard": [], "events": [], "reports": []}
             if result["taken_over"]:
                 return result
-            if is_awake:
+            was_player_wake = self.__is_player_wake
+            # A WAKE that came just as the time ran out does not end the next call at once
+            self.__is_player_wake = False
+            if is_awake and was_player_wake:
+                # The player's words are no wake-up of the game: the gap before the next one does not start anew
+                result["player_woke"] = True
+            elif is_awake:
                 self.__last_wake_time = now
             if not self.__is_speech_end_told and now >= self.__speech_end_time:
                 self.__is_speech_end_told = True
@@ -639,7 +662,10 @@ class CompanionCommandQueue:
         """Why the AI is to be woken now: 'speech' (its character finished a sentence), 'report' (something it started
         came to an end), 'event' (see wakes_the_ai), or an empty text for nothing. While the character speaks nothing
         wakes, and two wake-ups lie WAKE_GAP_SECONDS apart; the end of a sentence wakes at once. The player entering
-        a place does not wake shortly after the AI was told of a change of place (see AREA_QUIET_SECONDS)"""
+        a place does not wake shortly after the AI was told of a change of place (see AREA_QUIET_SECONDS). 'player'
+        (WAKE, see wake_for_player) wakes at once, also while the character speaks"""
+        if self.__is_player_wake:
+            return "player"
         if not self.__is_speech_end_told:
             return "speech" if now >= self.__speech_end_time else ""
         if now - self.__last_wake_time < self.WAKE_GAP_SECONDS:

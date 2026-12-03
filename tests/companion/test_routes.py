@@ -62,7 +62,7 @@ def test_initialize_and_tools_list():
     assert notification.status_code == 202
 
     tools = rpc(client, "tools/list").json()["result"]["tools"]
-    assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT"]
+    assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT", "WAKE"]
 
 
 def test_wrong_token_is_not_found():
@@ -3758,7 +3758,7 @@ def test_help_hands_out_the_manual_and_the_descriptions_stay_short():
             return rpc(client, "tools/call", {"name": "HELP", "arguments": arguments}).json()["result"]
 
         tools = rpc(client, "tools/list").json()["result"]["tools"]
-        assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT"]
+        assert [tool["name"] for tool in tools] == ["COMMAND", "STATE", "HELP", "WAIT_FOR_EVENT", "WAKE"]
         # An AI is handed all of this with every request, so it must not grow back to what it was (about 37,000 characters)
         assert sum(len(json.dumps(tool)) for tool in tools) < 16500
         # Without a topic: the list of topics. It needs no game
@@ -4140,6 +4140,37 @@ def test_wait_for_event_wakes_for_what_matters_and_keeps_the_rest_ready():
         assert slow_queue.is_watched is False
 
     asyncio.run(scenario())
+
+
+def test_wake_ends_the_open_wait_at_once_for_the_words_of_the_player():
+    from src.companion.command_queue import CompanionCommandQueue
+    from src.companion.state_text import describe_wait
+
+    async def scenario():
+        queue = CompanionCommandQueue(hold_seconds=0.05)
+        queue.WAKE_GAP_SECONDS = 5.0
+        # No call open: nothing to end, and nothing is kept that would end the next call at once
+        assert await queue.wake_for_player() is False
+        assert (await queue.wait_for_event(0.2))["woken"] is False
+        # A call that would wait long ends at once, also while the character speaks and within the gap after a wake-up
+        await queue.note_speech(5.0)
+        waiting = asyncio.ensure_future(queue.wait_for_event(30.0))
+        await asyncio.sleep(0.05)
+        started = time.monotonic()
+        assert await queue.wake_for_player() is True
+        woken = await asyncio.wait_for(waiting, 1.0)
+        assert time.monotonic() - started < 0.5
+        assert woken["woken"] is True and woken["player_woke"] is True and woken["speaking_seconds"] >= 4
+        text = describe_wait(woken, "WAIT_FOR_EVENT")
+        assert text.startswith("The player has said something to you") and "still speaking" in text
+        # The next call waits as always
+        assert (await queue.wait_for_event(0.2))["woken"] is False
+
+    asyncio.run(scenario())
+
+    with TestClient(create_app(TOKEN, hold_seconds=0.1)) as client:
+        answer = rpc(client, "tools/call", {"name": "WAKE", "arguments": {}}).json()["result"]
+        assert not answer.get("isError") and answer["content"][0]["text"].startswith("No WAIT_FOR_EVENT was open")
 
 
 def test_a_queue_that_went_through_does_not_wake_by_itself():
